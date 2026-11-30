@@ -1,12 +1,13 @@
 """Order pricing engine.
 
-Pure functions over plain dataclasses so callers (API, batch jobs) share one
-implementation. `price_order` is called on every order read and every quote.
+Pure functions over plain dataclasses. `price_order` is called on every
+order read and every quote.
 """
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from decimal import ROUND_HALF_EVEN, Decimal
+from decimal import ROUND_HALF_EVEN, Decimal, getcontext
+from os import getenv
 
 CENT = Decimal("0.01")
 TIER_RANK = {"standard": 0, "silver": 1, "gold": 2, "platinum": 3}
@@ -26,6 +27,15 @@ REGION_FX = {
 # Never discount below this fraction of list price.
 MARGIN_FLOOR = Decimal("0.55")
 MAX_STACK_CANDIDATES = 8
+NATIVE_STACK_LIMIT = Decimal("1e12")
+
+_select_stack = None
+if getenv("ORDERS_RUST_PRICING") == "1":
+    try:
+        from orders_pricing_native import select_stack as _select_stack
+    except ModuleNotFoundError as exc:
+        if exc.name != "orders_pricing_native":
+            raise
 
 
 @dataclass(frozen=True)
@@ -112,6 +122,20 @@ def _best_stack(candidates: list[tuple[Decimal, int]], headroom: Decimal) -> tup
     """Pick the subset of stackable promotions that saves the customer the most
     without pushing the line below the margin floor."""
     candidates = sorted(candidates, reverse=True)[:MAX_STACK_CANDIDATES]
+    if _select_stack is not None and len(candidates) >= 2:
+        context = getcontext()
+        # price_line supplies cent-quantized amounts. Keep Decimal arithmetic
+        # when conversion or an eight-term sum might change context flags.
+        if (
+            context.prec >= 16 and context.Emax >= 16 and context.Emin <= -2 and not context.clamp
+            and -NATIVE_STACK_LIMIT < headroom < NATIVE_STACK_LIMIT
+            and -NATIVE_STACK_LIMIT < candidates[-1][0] <= candidates[0][0] < NATIVE_STACK_LIMIT
+        ):
+            cents, mask = _select_stack([int(value * 100) for value, _ in candidates], int(headroom * 100))
+            return Decimal(cents).scaleb(-2), [
+                promo_id for bit, (_, promo_id) in enumerate(candidates) if mask >> bit & 1
+            ]
+
     best_value, best_ids = Decimal("0"), []
     for mask in range(1, 1 << len(candidates)):
         value = Decimal("0")
