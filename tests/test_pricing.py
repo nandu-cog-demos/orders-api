@@ -1,7 +1,8 @@
+import random
 from datetime import datetime
 from decimal import Decimal
 
-from app.pricing import Line, PromoRule, TierRule, price_order
+from app.pricing import Line, PromoRule, TierRule, _best_stack, _stack_promotions, price_line, price_order
 
 NOW = datetime(2026, 11, 20)
 
@@ -61,3 +62,63 @@ def test_region_fx_applies_to_totals():
     priced = price_order([Line("SKU-1", 1, 1, Decimal("10.00"))], "standard", "CA", [], [], now=NOW)
     assert priced.currency == "CA"
     assert priced.subtotal == Decimal("13.60")
+
+
+def _random_rules(rng):
+    promos = tuple(
+        promo(
+            i,
+            pct=str(rng.choice([0, 5, 10, 15])),
+            amount=str(rng.choice([0, 1, 3])),
+            stackable=rng.random() < 0.5,
+            category_id=rng.choice([None, 1, 2, 3, 4]),
+            code=rng.choice([None, None, "VIP"]),
+            min_tier=rng.choice(["standard", "silver", "gold"]),
+            min_quantity=rng.choice([1, 2, 5]),
+        )
+        for i in range(1, 41)
+    )
+    tiers = tuple(
+        TierRule(rng.choice([1, 2, 3, 4]), rng.choice([1, 5, 10]), Decimal(rng.choice([1, 2, 4])))
+        for _ in range(12)
+    )
+    return promos, tiers
+
+
+def test_lines_priced_from_their_category_rules_match_all_rules():
+    rng = random.Random(7)
+    for _ in range(200):
+        promos, tiers = _random_rules(rng)
+        lines = [
+            Line(f"SKU-{i}", rng.choice([1, 2, 3, 4, 5]), rng.choice([1, 2, 5, 12]), Decimal(rng.choice(["4.00", "19.99", "100.00"])))
+            for i in range(rng.randint(1, 5))
+        ]
+        tier = rng.choice(["standard", "silver", "gold", "platinum"])
+        codes = rng.choice([[], ["vip"]])
+        expected = [price_line(line, tier, promos, tiers, {c.upper() for c in codes}, NOW) for line in lines]
+        for rules in ((promos, tiers), (list(promos), list(tiers))):
+            assert price_order(lines, tier, "US", *rules, codes, now=NOW).lines == expected
+
+
+def test_new_rule_tuples_are_not_priced_from_a_stale_index():
+    line = Line("SKU-1", 1, 1, Decimal("100.00"))
+    first = (promo(1, pct="10", category_id=1),)
+    assert price_order([line], "standard", "US", first, (), now=NOW).net_total == Decimal("90.00")
+    assert price_order([line], "standard", "US", first, (), now=NOW).net_total == Decimal("90.00")
+    second = (promo(2, pct="20", category_id=1),)
+    assert price_order([line], "standard", "US", second, (), now=NOW).lines[0].applied_promotions == [2]
+    promos = [promo(1, pct="10", category_id=1)]
+    assert price_order([line], "standard", "US", promos, [], now=NOW).net_total == Decimal("90.00")
+    promos[0] = promo(3, pct="30", category_id=1)
+    assert price_order([line], "standard", "US", promos, [], now=NOW).lines[0].applied_promotions == [3]
+
+
+def test_stacking_shortcut_matches_full_search():
+    rng = random.Random(11)
+    for _ in range(2000):
+        stacked = [
+            (Decimal(rng.choice([0, 1, 5, 50, 125, 999])).scaleb(-2), promo_id)
+            for promo_id in range(1, rng.randint(0, 11) + 1)
+        ]
+        headroom = Decimal(rng.randint(-200, 4000)).scaleb(-2)
+        assert _stack_promotions(stacked, headroom) == _best_stack(stacked, headroom)

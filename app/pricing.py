@@ -4,6 +4,7 @@ Pure functions over plain dataclasses so callers (API, batch jobs) share one
 implementation. `price_order` is called on every order read and every quote.
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import ROUND_HALF_EVEN, Decimal
@@ -125,6 +126,52 @@ def _best_stack(candidates: list[tuple[Decimal, int]], headroom: Decimal) -> tup
     return _round(best_value), best_ids
 
 
+def _stack_promotions(stacked: list[tuple[Decimal, int]], headroom: Decimal) -> tuple[Decimal, list[int]]:
+    candidates = sorted(stacked, reverse=True)[:MAX_STACK_CANDIDATES]
+    total = sum((value for value, _ in candidates), Decimal("0"))
+    if total <= headroom and all(value > 0 for value, _ in candidates):
+        # Every value is positive, so the whole stack beats each smaller subset.
+        return _round(total), [promo_id for _, promo_id in candidates]
+    return _best_stack(candidates, headroom)
+
+
+class _RulesByCategory:
+    """The promotions and volume tiers that can apply to each category, in their
+    original order, so a line only scans its own category's rules plus the
+    category-wide promotions."""
+
+    def __init__(self, promotions: Sequence[PromoRule], tiers: Sequence[TierRule]):
+        self._promotions = promotions
+        self._tiers = tiers
+        self._by_category: dict[int, tuple[tuple[PromoRule, ...], tuple[TierRule, ...]]] = {}
+
+    def get(self, category_id: int) -> tuple[tuple[PromoRule, ...], tuple[TierRule, ...]]:
+        rules = self._by_category.get(category_id)
+        if rules is None:
+            rules = (
+                tuple(p for p in self._promotions if p.category_id is None or p.category_id == category_id),
+                tuple(t for t in self._tiers if t.category_id == category_id),
+            )
+            self._by_category[category_id] = rules
+        return rules
+
+
+# Rules from the catalog cache are the same tuples until it refreshes, so their
+# index is kept across orders. Lists can change in place and get a fresh index.
+_shared_index: tuple[tuple[PromoRule, ...], tuple[TierRule, ...], _RulesByCategory] | None = None
+
+
+def _rules_by_category(promotions: Sequence[PromoRule], tiers: Sequence[TierRule]) -> _RulesByCategory:
+    global _shared_index
+    shared = _shared_index
+    if shared is not None and shared[0] is promotions and shared[1] is tiers:
+        return shared[2]
+    index = _RulesByCategory(promotions, tiers)
+    if isinstance(promotions, tuple) and isinstance(tiers, tuple):
+        _shared_index = (promotions, tiers, index)
+    return index
+
+
 def price_line(
     line: Line,
     tier: str,
@@ -155,7 +202,7 @@ def price_line(
         running -= best_exclusive[0]
         applied.append(best_exclusive[1])
 
-    combo_value, combo_ids = _best_stack(stacked, running - floor)
+    combo_value, combo_ids = _stack_promotions(stacked, running - floor)
     running -= combo_value
     applied.extend(combo_ids)
 
@@ -181,7 +228,8 @@ def price_order(
 ) -> PricedOrder:
     now = now or datetime.utcnow()
     code_set = {c.upper() for c in (codes or [])}
-    priced = [price_line(line, tier, promotions, tiers, code_set, now) for line in lines]
+    rules = _rules_by_category(promotions, tiers)
+    priced = [price_line(line, tier, *rules.get(line.category_id), code_set, now) for line in lines]
 
     fx = REGION_FX.get(region, Decimal("1"))
     subtotal = _round(sum((p.list_total for p in priced), Decimal("0")) * fx)
