@@ -7,7 +7,7 @@ Scale 1.0 is ~ the size of the production replica snapshot we benchmark against.
 import argparse
 import io
 import random
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 import psycopg
 
@@ -39,7 +39,8 @@ def seed(scale: float) -> None:
     n_products = int(4000 * scale)
     n_customers = int(20000 * scale)
     n_orders = int(200000 * scale)
-    now = datetime(2026, 11, 1)
+    # Dates are relative to today so promotion windows stay the same size on every run.
+    now = datetime.combine(date.today(), datetime.min.time())
 
     Base.metadata.drop_all(engine)
     Base.metadata.create_all(engine)
@@ -62,11 +63,13 @@ def seed(scale: float) -> None:
 
         orders, items = [], []
         item_id = 1
+        # Order ids grow with created_at, as they do in production.
+        minutes_ago = sorted((rng.randint(0, 60 * 24 * 365) for _ in range(n_orders)), reverse=True)
         for oid in range(1, n_orders + 1):
             # Skewed: a minority of B2B customers place most orders.
             cid = int(n_customers * (rng.random() ** 2)) + 1
             orders.append((oid, cid, rng.choice(STATUSES), "USD", rng.choice(REGIONS),
-                           now - timedelta(minutes=rng.randint(0, 60 * 24 * 365))))
+                           now - timedelta(minutes=minutes_ago[oid - 1])))
             for _ in range(rng.choice([1, 2, 3, 3, 4, 4, 5, 6, 8])):
                 pid = rng.randint(1, n_products)
                 items.append((item_id, oid, pid, rng.choice([1, 1, 2, 3, 5, 10, 25, 50]), products[pid - 1][4]))
