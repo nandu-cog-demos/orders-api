@@ -33,3 +33,5 @@ The stubs return after fixed delays matching the providers' production p50:
 | Shipping | `POST /shipping/estimate` | 20 ms |
 
 Override with `STUB_INVENTORY_MS`, `STUB_TAX_MS`, `STUB_SHIPPING_MS`.
+
+To start a fresh repo with a nightly history, `bench/backfill_history.py` writes N nightly points into `gh-pages:dev/bench/data.js` from one measured `bench/out/benchmark.json` (download it from the `k6-results` artifact).
