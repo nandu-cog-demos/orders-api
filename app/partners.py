@@ -5,8 +5,7 @@ from decimal import Decimal
 
 import aiohttp
 import httpx
-from aiohttp.helpers import get_env_proxy_for_url
-from yarl import URL
+from httpx._utils import get_environment_proxies
 
 from app.config import PARTNER_BASE_URL, PARTNER_TIMEOUT_S
 
@@ -31,17 +30,6 @@ class AiohttpTransport(httpx.AsyncBaseTransport):
     def __init__(self, max_connections: int):
         self._max_connections = max_connections
         self._session: aiohttp.ClientSession | None = None
-        self._proxies: dict[tuple, tuple] = {}
-
-    def _proxy_for(self, url: httpx.URL) -> tuple:
-        # Env proxies resolved once per origin; aiohttp's trust_env re-reads env and netrc per request.
-        key = (url.scheme, url.host, url.port)
-        if key not in self._proxies:
-            try:
-                self._proxies[key] = get_env_proxy_for_url(URL(str(url)))
-            except LookupError:
-                self._proxies[key] = (None, None)
-        return self._proxies[key]
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         if self._session is None:
@@ -52,7 +40,6 @@ class AiohttpTransport(httpx.AsyncBaseTransport):
             )
         timeout = request.extensions.get("timeout", {})
         body = await request.aread()
-        proxy, proxy_auth = self._proxy_for(request.url)
         try:
             async with self._session.request(
                 request.method,
@@ -60,8 +47,6 @@ class AiohttpTransport(httpx.AsyncBaseTransport):
                 headers=request.headers,
                 data=body,
                 allow_redirects=False,
-                proxy=proxy,
-                proxy_auth=proxy_auth,
                 timeout=aiohttp.ClientTimeout(
                     total=None, connect=timeout.get("connect"), sock_read=timeout.get("read")
                 ),
@@ -79,11 +64,19 @@ class AiohttpTransport(httpx.AsyncBaseTransport):
 
 
 def create_client() -> httpx.AsyncClient:
+    limits = httpx.Limits(max_connections=100, max_keepalive_connections=100)
+    # Env proxy routing (HTTP(S)_PROXY, ALL_PROXY, NO_PROXY) is httpx's own: proxied
+    # destinations get an httpx proxy transport, everything else goes direct over aiohttp.
+    mounts = {
+        pattern: None if proxy is None else httpx.AsyncHTTPTransport(proxy=proxy, limits=limits)
+        for pattern, proxy in get_environment_proxies().items()
+    }
     return httpx.AsyncClient(
         base_url=PARTNER_BASE_URL,
         timeout=PARTNER_TIMEOUT_S,
         follow_redirects=True,
         transport=AiohttpTransport(max_connections=100),
+        mounts=mounts,
     )
 
 
