@@ -44,8 +44,7 @@ def get_order(order_id: int):
             raise HTTPException(404, "order not found")
 
         customer = order.customer
-        promotions = catalog.active_promotions(session)
-        tiers = catalog.volume_tiers(session)
+        promotions, tiers = catalog.pricing_rules(session)
 
         lines = [
             Line(item.product.sku, item.product.category_id, item.quantity, item.unit_price)
@@ -129,8 +128,7 @@ def create_quote(req: QuoteRequest):
                 raise HTTPException(422, f"unknown sku {item.sku}")
             products.append(product)
 
-        promotions = catalog.active_promotions(session)
-        tiers = catalog.volume_tiers(session)
+        promotions, tiers = catalog.pricing_rules(session)
         lines = [
             Line(p.sku, p.category_id, item.quantity, p.base_price)
             for p, item in zip(products, req.items)

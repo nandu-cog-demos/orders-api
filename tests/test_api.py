@@ -22,7 +22,7 @@ def client():
 
 
 @pytest.fixture(autouse=True)
-def fake_partners(monkeypatch):
+def fake_partners(monkeypatch, isolated_pricing_rules):
     monkeypatch.setattr(main.partners, "check_inventory", lambda sku, q: {"sku": sku, "available": True})
     monkeypatch.setattr(main.partners, "quote_tax", lambda region, amount, classes: {"tax": "1.00"})
     monkeypatch.setattr(main.partners, "estimate_shipping", lambda region, w: {"cost": "5.00", "days": 3})
@@ -57,3 +57,28 @@ def test_quote(client):
 def test_unknown_sku_is_422(client):
     resp = client.post("/quotes", json={"customer_id": 1, "items": [{"sku": "NOPE", "quantity": 1}]})
     assert resp.status_code == 422
+
+
+def test_order_and_quote_share_cached_pricing_rules(client, monkeypatch):
+    monkeypatch.setattr(main.catalog, "PRICING_RULES_TTL_S", 30)
+    loads = []
+    load_rules = main.catalog._load_rules
+
+    def track_load(session):
+        loads.append(None)
+        return load_rules(session)
+
+    monkeypatch.setattr(main.catalog, "_load_rules", track_load)
+    quote_request = {"customer_id": 1, "items": [{"sku": "SKU-00001", "quantity": 10}]}
+
+    cold_order = client.get("/orders/1")
+    main.catalog.invalidate_pricing_rules()
+    cold_quote = client.post("/quotes", json=quote_request)
+    warm_order = client.get("/orders/1")
+    warm_quote = client.post("/quotes", json=quote_request)
+
+    assert cold_order.status_code == warm_order.status_code == 200
+    assert cold_quote.status_code == warm_quote.status_code == 200
+    assert warm_order.json() == cold_order.json()
+    assert warm_quote.json() == cold_quote.json()
+    assert len(loads) == 2

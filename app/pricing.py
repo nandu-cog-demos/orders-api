@@ -4,6 +4,7 @@ Pure functions over plain dataclasses so callers (API, batch jobs) share one
 implementation. `price_order` is called on every order read and every quote.
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import ROUND_HALF_EVEN, Decimal
@@ -81,7 +82,7 @@ def _round(value: Decimal) -> Decimal:
     return value.quantize(CENT, rounding=ROUND_HALF_EVEN)
 
 
-def _volume_pct(line: Line, tiers: list[TierRule]) -> Decimal:
+def _volume_pct(line: Line, tiers: Sequence[TierRule]) -> Decimal:
     best = Decimal("0")
     for tier in tiers:
         if tier.category_id == line.category_id and line.quantity >= tier.min_quantity:
@@ -128,8 +129,8 @@ def _best_stack(candidates: list[tuple[Decimal, int]], headroom: Decimal) -> tup
 def price_line(
     line: Line,
     tier: str,
-    promotions: list[PromoRule],
-    tiers: list[TierRule],
+    promotions: Sequence[PromoRule],
+    tiers: Sequence[TierRule],
     codes: set[str],
     now: datetime,
 ) -> PricedLine:
@@ -174,8 +175,8 @@ def price_order(
     lines: list[Line],
     tier: str,
     region: str,
-    promotions: list[PromoRule],
-    tiers: list[TierRule],
+    promotions: Sequence[PromoRule],
+    tiers: Sequence[TierRule],
     codes: list[str] | None = None,
     now: datetime | None = None,
 ) -> PricedOrder:

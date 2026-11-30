@@ -28,6 +28,10 @@ k6 run bench/k6/orders.js                 # RATE=500 DURATION=60s by default
 pytest
 ```
 
+Each API worker caches promotions and volume tiers for 30 seconds by default.
+Set `PRICING_RULES_TTL_S` to change how quickly workers pick up catalog changes.
+Promotion start and end times still apply to each request.
+
 ## Layout
 
 - `app/` the service: `main.py` routes, `pricing.py` pricing engine, `catalog.py` pricing inputs, `partners.py` partner clients
