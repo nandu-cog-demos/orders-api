@@ -1,7 +1,8 @@
+import random
 from datetime import datetime
 from decimal import Decimal
 
-from app.pricing import Line, PromoRule, TierRule, price_order
+from app.pricing import MAX_STACK_CANDIDATES, Line, PromoRule, TierRule, _best_stack, price_order
 
 NOW = datetime(2026, 11, 20)
 
@@ -61,3 +62,25 @@ def test_region_fx_applies_to_totals():
     priced = price_order([Line("SKU-1", 1, 1, Decimal("10.00"))], "standard", "CA", [], [], now=NOW)
     assert priced.currency == "CA"
     assert priced.subtotal == Decimal("13.60")
+
+
+def _enumerate_best_stack(candidates, headroom):
+    candidates = sorted(candidates, reverse=True)[:MAX_STACK_CANDIDATES]
+    best_value, best_ids = Decimal("0"), []
+    for mask in range(1, 1 << len(candidates)):
+        ids = [promo_id for bit, (_, promo_id) in enumerate(candidates) if mask >> bit & 1]
+        value = sum((value for bit, (value, _) in enumerate(candidates) if mask >> bit & 1), Decimal("0"))
+        if value <= headroom and (value > best_value or (value == best_value and len(ids) < len(best_ids))):
+            best_value, best_ids = value, ids
+    return best_value.quantize(Decimal("0.01")), best_ids
+
+
+def test_best_stack_matches_full_enumeration():
+    rng = random.Random(7)
+    for _ in range(2000):
+        candidates = [
+            (Decimal(rng.choice([0, 1, 5, 50, 125, 250, 999, rng.randrange(1, 2000)])).scaleb(-2), promo_id)
+            for promo_id in rng.sample(range(1, 500), rng.randrange(0, 11))
+        ]
+        headroom = Decimal(rng.randrange(-500, 5000)).scaleb(-3)
+        assert _best_stack(candidates, headroom) == _enumerate_best_stack(candidates, headroom)

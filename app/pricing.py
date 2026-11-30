@@ -4,6 +4,7 @@ Pure functions over plain dataclasses so callers (API, batch jobs) share one
 implementation. `price_order` is called on every order read and every quote.
 """
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -111,19 +112,25 @@ def _promo_value(promo: PromoRule, unit: Decimal, quantity: int) -> Decimal:
 
 def _best_stack(candidates: list[tuple[Decimal, int]], headroom: Decimal) -> tuple[Decimal, list[int]]:
     """Pick the subset of stackable promotions that saves the customer the most
-    without pushing the line below the margin floor."""
+    without pushing the line below the margin floor.
+
+    Candidate values are whole cents (see `_promo_value`), so subsets are summed as
+    integer cents, each from a smaller subset's sum, in the same mask order as a
+    plain enumeration: same winner, same tie-break (fewest promotions, then first found).
+    """
     candidates = sorted(candidates, reverse=True)[:MAX_STACK_CANDIDATES]
-    best_value, best_ids = Decimal("0"), []
-    for mask in range(1, 1 << len(candidates)):
-        value = Decimal("0")
-        ids = []
-        for bit, (promo_value, promo_id) in enumerate(candidates):
-            if mask >> bit & 1:
-                value += promo_value
-                ids.append(promo_id)
-        if value <= headroom and (value > best_value or (value == best_value and len(ids) < len(best_ids))):
-            best_value, best_ids = value, ids
-    return _round(best_value), best_ids
+    cents = [int(value.scaleb(2)) for value, _ in candidates]
+    limit = math.floor(headroom.scaleb(2))
+    sums = [0] * (1 << len(cents))
+    best_value, best_mask, best_count = 0, 0, 0
+    for mask in range(1, len(sums)):
+        low = mask & -mask
+        value = sums[mask ^ low] + cents[low.bit_length() - 1]
+        sums[mask] = value
+        if value <= limit and (value > best_value or (value == best_value and mask.bit_count() < best_count)):
+            best_value, best_mask, best_count = value, mask, mask.bit_count()
+    best_ids = [promo_id for bit, (_, promo_id) in enumerate(candidates) if best_mask >> bit & 1]
+    return _round(Decimal(best_value).scaleb(-2)), best_ids
 
 
 def price_line(
