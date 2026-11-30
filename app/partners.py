@@ -1,6 +1,7 @@
 """Clients for partner services: inventory, tax and shipping."""
 
 import asyncio
+import json as jsonlib
 import os
 import ssl
 from decimal import Decimal
@@ -9,63 +10,41 @@ from urllib.request import getproxies, proxy_bypass
 
 import aiohttp
 import httpx
-from httpx._utils import get_environment_proxies
+from httpx._utils import URLPattern, get_environment_proxies
 
 from app.config import PARTNER_BASE_URL, PARTNER_TIMEOUT_S
 
-
-class PartnerClient:
-    def __init__(self, client: httpx.AsyncClient):
-        self._client = client
-        self._request_slots = asyncio.Semaphore(16)
-
-    async def post(self, path: str, *, json: dict) -> httpx.Response:
-        async with self._request_slots:
-            return await self._client.post(path, json=json)
+_JSON_HEADERS = {"Content-Type": "application/json"}
 
 
-class AiohttpTransport(httpx.AsyncBaseTransport):
-    """httpx transport on aiohttp's connection pool and C HTTP parser.
+class PartnerError(Exception):
+    """A partner call that did not produce a usable response."""
 
-    httpcore's pure-Python pool and h11 parser cost about twice the CPU per partner
-    call; the httpx client API (and its mock transport in tests) stays the same.
-    """
 
-    def __init__(self, max_connections: int, ssl: ssl.SSLContext | bool = True):
-        self._max_connections = max_connections
-        self._ssl = ssl
-        self._session: aiohttp.ClientSession | None = None
+class PartnerTimeout(PartnerError):
+    pass
 
-    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        if self._session is None:
-            self._session = aiohttp.ClientSession(
-                connector=aiohttp.TCPConnector(limit=self._max_connections, ssl=self._ssl),
-                cookie_jar=aiohttp.DummyCookieJar(),
-                auto_decompress=False,
-            )
-        timeout = request.extensions.get("timeout", {})
-        body = await request.aread()
-        try:
-            async with self._session.request(
-                request.method,
-                str(request.url),
-                headers=request.headers,
-                data=body,
-                allow_redirects=False,
-                timeout=aiohttp.ClientTimeout(
-                    total=None, connect=timeout.get("connect"), sock_read=timeout.get("read")
-                ),
-            ) as resp:
-                content = await resp.read()
-        except asyncio.TimeoutError as exc:
-            raise httpx.ReadTimeout(str(exc) or "partner request timed out", request=request) from exc
-        except aiohttp.ClientError as exc:
-            raise httpx.TransportError(str(exc), request=request) from exc
-        return httpx.Response(resp.status, headers=resp.raw_headers, content=content, request=request)
 
-    async def aclose(self) -> None:
-        if self._session is not None:
-            await self._session.close()
+class PartnerStatusError(PartnerError):
+    def __init__(self, status_code: int, path: str):
+        super().__init__(f"partner returned {status_code} for {path}")
+        self.status_code = status_code
+
+
+class PartnerResponse:
+    __slots__ = ("status_code", "content", "path")
+
+    def __init__(self, status_code: int, content: bytes, path: str):
+        self.status_code = status_code
+        self.content = content
+        self.path = path
+
+    def raise_for_status(self) -> None:
+        if self.status_code >= 400:
+            raise PartnerStatusError(self.status_code, self.path)
+
+    def json(self):
+        return jsonlib.loads(self.content)
 
 
 def _cidr_exclusions(no_proxy: str):
@@ -77,38 +56,39 @@ def _cidr_exclusions(no_proxy: str):
                 continue
 
 
-class _CIDRProxyTransport(httpx.AsyncBaseTransport):
-    def __init__(self, proxies, networks, *, direct, verify, limits):
-        self._direct = direct
-        by_url = {
-            proxy: httpx.AsyncHTTPTransport(
-                verify=verify, limits=limits, proxy=proxy if "://" in proxy else f"http://{proxy}",
-            )
-            for proxy in set(proxies.values())
-        }
-        self._by_scheme = {scheme: by_url[proxy] for scheme, proxy in proxies.items()}
-        self._transports = (self._direct, *by_url.values())
-        self._networks = networks
+def _bypassed(url: httpx.URL, networks) -> bool:
+    try:
+        ip = ip_address(url.host)
+    except ValueError:
+        pass
+    else:
+        if any(ip in network for network in networks):
+            return True
+    return proxy_bypass(url.host) or proxy_bypass(url.netloc.decode("ascii"))
 
-    def _bypass(self, url: httpx.URL) -> bool:
-        try:
-            ip = ip_address(url.host)
-        except ValueError:
-            pass
-        else:
-            if any(ip in network for network in self._networks):
-                return True
-        return proxy_bypass(url.host) or proxy_bypass(url.netloc.decode("ascii"))
 
-    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        transport = self._by_scheme.get(request.url.scheme)
-        if transport is None or self._bypass(request.url):
-            transport = self._direct
-        return await transport.handle_async_request(request)
+def env_proxy(url: str) -> str | None:
+    """The proxy for `url` from HTTP(S)_PROXY, ALL_PROXY and NO_PROXY.
 
-    async def aclose(self):
-        for transport in self._transports:
-            await transport.aclose()
+    With CIDR entries in NO_PROXY, routing follows urllib (as requests did) so subnet
+    exclusions apply; otherwise it is httpx's own `URLPattern` priority.
+    """
+    target = httpx.URL(url)
+    proxies = getproxies()
+    no_proxy = os.getenv("no_proxy") or os.getenv("NO_PROXY") or proxies.get("no", "")
+    if "*" not in (entry.strip() for entry in no_proxy.split(",")):
+        networks = tuple(_cidr_exclusions(no_proxy))
+        if networks:
+            proxy = proxies.get(target.scheme) or proxies.get("all")
+            if proxy is None or _bypassed(target, networks):
+                return None
+            return proxy if "://" in proxy else f"http://{proxy}"
+    for pattern, proxy in sorted(
+        ((URLPattern(key), proxy) for key, proxy in get_environment_proxies().items()), key=lambda item: item[0]
+    ):
+        if pattern.matches(target):
+            return proxy
+    return None
 
 
 def _partner_tls_context() -> ssl.SSLContext | bool:
@@ -120,31 +100,48 @@ def _partner_tls_context() -> ssl.SSLContext | bool:
     return ssl.create_default_context(cafile=bundle)
 
 
-def create_client() -> httpx.AsyncClient:
-    verify = _partner_tls_context()
-    limits = httpx.Limits(max_connections=100, max_keepalive_connections=100)
-    direct = AiohttpTransport(max_connections=100, ssl=verify)
-    proxies = getproxies()
-    no_proxy = os.getenv("no_proxy") or os.getenv("NO_PROXY") or proxies.get("no", "")
-    networks = tuple(_cidr_exclusions(no_proxy)) if "*" not in (entry.strip() for entry in no_proxy.split(",")) else ()
-    routes = {scheme: proxy for scheme in ("http", "https") if (proxy := proxies.get(scheme) or proxies.get("all"))}
-    if routes and networks:
-        transport = _CIDRProxyTransport(routes, networks, direct=direct, verify=verify, limits=limits)
-        mounts = {}
-    else:
-        # Env proxy routing (HTTP(S)_PROXY, ALL_PROXY, NO_PROXY) is httpx's own: proxied
-        # destinations get an httpx proxy transport, everything else goes direct over aiohttp.
-        transport = direct
-        mounts = {
-            pattern: None if proxy is None else httpx.AsyncHTTPTransport(proxy=proxy, verify=verify, limits=limits)
-            for pattern, proxy in get_environment_proxies().items()
-        }
-    return httpx.AsyncClient(
-        base_url=PARTNER_BASE_URL,
-        timeout=PARTNER_TIMEOUT_S,
-        follow_redirects=True,
-        transport=transport,
-        mounts=mounts,
+class PartnerClient:
+    """JSON POSTs to the partner services straight over aiohttp.
+
+    Going through httpx (even on an aiohttp transport) cost about a third of the
+    app's CPU per request in request building, URL merging and response wrapping.
+    """
+
+    def __init__(
+        self,
+        session: aiohttp.ClientSession,
+        *,
+        base_url: str = PARTNER_BASE_URL,
+        timeout_s: float = PARTNER_TIMEOUT_S,
+    ):
+        self._session = session
+        self._base_url = base_url.rstrip("/")
+        self._proxy = env_proxy(self._base_url)
+        self._timeout = aiohttp.ClientTimeout(total=None, connect=timeout_s, sock_read=timeout_s)
+        self._request_slots = asyncio.Semaphore(16)
+
+    async def post(self, path: str, *, json: dict) -> PartnerResponse:
+        body = jsonlib.dumps(json, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
+        async with self._request_slots:
+            try:
+                async with self._session.post(
+                    self._base_url + path,
+                    data=body,
+                    headers=_JSON_HEADERS,
+                    proxy=self._proxy,
+                    timeout=self._timeout,
+                ) as resp:
+                    return PartnerResponse(resp.status, await resp.read(), path)
+            except asyncio.TimeoutError as exc:
+                raise PartnerTimeout(f"partner request to {path} timed out") from exc
+            except aiohttp.ClientError as exc:
+                raise PartnerError(f"partner request to {path} failed: {exc}") from exc
+
+
+def create_client() -> aiohttp.ClientSession:
+    return aiohttp.ClientSession(
+        connector=aiohttp.TCPConnector(limit=100, ssl=_partner_tls_context()),
+        cookie_jar=aiohttp.DummyCookieJar(),
     )
 
 
