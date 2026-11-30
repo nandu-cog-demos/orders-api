@@ -59,6 +59,9 @@ def test_aiohttp_transport_round_trips_and_times_out():
         body = await request.json()
         return web.json_response({"tax": body["amount"]}, status=201)
 
+    async def moved(request):
+        raise web.HTTPPermanentRedirect("/tax/quote", headers={"Set-Cookie": "session=1"})
+
     async def slow(request):
         await asyncio.sleep(1)
         return web.json_response({})
@@ -66,6 +69,7 @@ def test_aiohttp_transport_round_trips_and_times_out():
     async def run():
         app = web.Application()
         app.router.add_post("/tax/quote", tax)
+        app.router.add_post("/moved", moved)
         app.router.add_post("/slow", slow)
         async with TestServer(app) as server:
             base = str(server.make_url(""))
@@ -73,6 +77,8 @@ def test_aiohttp_transport_round_trips_and_times_out():
                 resp = await PartnerClient(http).post("/tax/quote", json={"amount": "1.50"})
                 assert resp.status_code == 201
                 assert resp.json() == {"tax": "1.50"}
+                redirected = await http.post("/moved", json={"amount": "2.25"}, follow_redirects=True)
+                assert redirected.json() == {"tax": "2.25"}
                 with pytest.raises(httpx.TimeoutException):
                     await http.post("/slow", json={})
 
