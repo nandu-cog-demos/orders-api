@@ -1,8 +1,308 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796007761222,
+  "lastUpdate": 1796007759994,
   "repoUrl": "https://github.com/nandu-cog-demos/orders-api",
   "entries": {
     "Orders API k6 (500 rps)": [
+      {
+        "commit": {
+          "author": {
+            "name": "github-actions",
+            "username": "github-actions"
+          },
+          "committer": {
+            "name": "github-actions",
+            "username": "github-actions"
+          },
+          "id": "9b48c550b9ff4953ab1cf5c4e19093a7d251724d",
+          "message": "Initial commit",
+          "timestamp": "2026-11-25T10:05:31+00:00",
+          "url": "https://github.com/nandu-cog-demos/orders-api/commit/9b48c550b9ff4953ab1cf5c4e19093a7d251724d"
+        },
+        "date": 1795601131000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "p95 all endpoints",
+            "unit": "ms",
+            "value": 10033.5
+          },
+          {
+            "name": "p95 GET /orders/{id}",
+            "unit": "ms",
+            "value": 10000.2
+          },
+          {
+            "name": "p95 GET /customers/{id}/orders",
+            "unit": "ms",
+            "value": 9978.91
+          },
+          {
+            "name": "p95 POST /quotes",
+            "unit": "ms",
+            "value": 10026.64
+          },
+          {
+            "name": "p50 all endpoints",
+            "unit": "ms",
+            "value": 9971.98
+          },
+          {
+            "name": "p99 all endpoints",
+            "unit": "ms",
+            "value": 10026.37
+          },
+          {
+            "name": "error rate",
+            "unit": "%",
+            "value": 99.36
+          },
+          {
+            "name": "dropped iterations",
+            "unit": "count",
+            "value": 21090.0
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "github-actions",
+            "username": "github-actions"
+          },
+          "committer": {
+            "name": "github-actions",
+            "username": "github-actions"
+          },
+          "id": "9b48c550b9ff4953ab1cf5c4e19093a7d251724d",
+          "message": "Initial commit",
+          "timestamp": "2026-11-26T10:03:39+00:00",
+          "url": "https://github.com/nandu-cog-demos/orders-api/commit/9b48c550b9ff4953ab1cf5c4e19093a7d251724d"
+        },
+        "date": 1795687419000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "p95 all endpoints",
+            "unit": "ms",
+            "value": 9978.84
+          },
+          {
+            "name": "p95 GET /orders/{id}",
+            "unit": "ms",
+            "value": 10002.53
+          },
+          {
+            "name": "p95 GET /customers/{id}/orders",
+            "unit": "ms",
+            "value": 9980.21
+          },
+          {
+            "name": "p95 POST /quotes",
+            "unit": "ms",
+            "value": 9982.77
+          },
+          {
+            "name": "p50 all endpoints",
+            "unit": "ms",
+            "value": 9991.79
+          },
+          {
+            "name": "p99 all endpoints",
+            "unit": "ms",
+            "value": 10041.04
+          },
+          {
+            "name": "error rate",
+            "unit": "%",
+            "value": 99.36
+          },
+          {
+            "name": "dropped iterations",
+            "unit": "count",
+            "value": 20991.0
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "github-actions",
+            "username": "github-actions"
+          },
+          "committer": {
+            "name": "github-actions",
+            "username": "github-actions"
+          },
+          "id": "9b48c550b9ff4953ab1cf5c4e19093a7d251724d",
+          "message": "Initial commit",
+          "timestamp": "2026-11-27T10:03:48+00:00",
+          "url": "https://github.com/nandu-cog-demos/orders-api/commit/9b48c550b9ff4953ab1cf5c4e19093a7d251724d"
+        },
+        "date": 1795773828000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "p95 all endpoints",
+            "unit": "ms",
+            "value": 10014.45
+          },
+          {
+            "name": "p95 GET /orders/{id}",
+            "unit": "ms",
+            "value": 10011.49
+          },
+          {
+            "name": "p95 GET /customers/{id}/orders",
+            "unit": "ms",
+            "value": 9979.73
+          },
+          {
+            "name": "p95 POST /quotes",
+            "unit": "ms",
+            "value": 10012.49
+          },
+          {
+            "name": "p50 all endpoints",
+            "unit": "ms",
+            "value": 9969.31
+          },
+          {
+            "name": "p99 all endpoints",
+            "unit": "ms",
+            "value": 10004.62
+          },
+          {
+            "name": "error rate",
+            "unit": "%",
+            "value": 99.36
+          },
+          {
+            "name": "dropped iterations",
+            "unit": "count",
+            "value": 21045.0
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "github-actions",
+            "username": "github-actions"
+          },
+          "committer": {
+            "name": "github-actions",
+            "username": "github-actions"
+          },
+          "id": "9b48c550b9ff4953ab1cf5c4e19093a7d251724d",
+          "message": "Initial commit",
+          "timestamp": "2026-11-28T10:02:16+00:00",
+          "url": "https://github.com/nandu-cog-demos/orders-api/commit/9b48c550b9ff4953ab1cf5c4e19093a7d251724d"
+        },
+        "date": 1795860136000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "p95 all endpoints",
+            "unit": "ms",
+            "value": 9993.98
+          },
+          {
+            "name": "p95 GET /orders/{id}",
+            "unit": "ms",
+            "value": 9985.15
+          },
+          {
+            "name": "p95 GET /customers/{id}/orders",
+            "unit": "ms",
+            "value": 9983.08
+          },
+          {
+            "name": "p95 POST /quotes",
+            "unit": "ms",
+            "value": 9995.85
+          },
+          {
+            "name": "p50 all endpoints",
+            "unit": "ms",
+            "value": 10015.28
+          },
+          {
+            "name": "p99 all endpoints",
+            "unit": "ms",
+            "value": 10002.19
+          },
+          {
+            "name": "error rate",
+            "unit": "%",
+            "value": 99.36
+          },
+          {
+            "name": "dropped iterations",
+            "unit": "count",
+            "value": 21048.0
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "github-actions",
+            "username": "github-actions"
+          },
+          "committer": {
+            "name": "github-actions",
+            "username": "github-actions"
+          },
+          "id": "9b48c550b9ff4953ab1cf5c4e19093a7d251724d",
+          "message": "Initial commit",
+          "timestamp": "2026-11-29T10:03:12+00:00",
+          "url": "https://github.com/nandu-cog-demos/orders-api/commit/9b48c550b9ff4953ab1cf5c4e19093a7d251724d"
+        },
+        "date": 1795946592000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "p95 all endpoints",
+            "unit": "ms",
+            "value": 9998.95
+          },
+          {
+            "name": "p95 GET /orders/{id}",
+            "unit": "ms",
+            "value": 10009.38
+          },
+          {
+            "name": "p95 GET /customers/{id}/orders",
+            "unit": "ms",
+            "value": 9979.78
+          },
+          {
+            "name": "p95 POST /quotes",
+            "unit": "ms",
+            "value": 9980.91
+          },
+          {
+            "name": "p50 all endpoints",
+            "unit": "ms",
+            "value": 9978.68
+          },
+          {
+            "name": "p99 all endpoints",
+            "unit": "ms",
+            "value": 10032.24
+          },
+          {
+            "name": "error rate",
+            "unit": "%",
+            "value": 99.36
+          },
+          {
+            "name": "dropped iterations",
+            "unit": "count",
+            "value": 21029.0
+          }
+        ]
+      },
       {
         "commit": {
           "author": {
