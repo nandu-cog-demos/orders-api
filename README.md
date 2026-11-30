@@ -17,7 +17,7 @@ See [docs/PERFORMANCE.md](docs/PERFORMANCE.md) for how it is measured and where 
 ## Run it locally
 
 ```bash
-docker run -d --name pg -p 5432:5432 -e POSTGRES_USER=orders -e POSTGRES_PASSWORD=orders \
+docker run -d --name pg -p 127.0.0.1:5432:5432 -e POSTGRES_USER=orders -e POSTGRES_PASSWORD=orders \
   -e POSTGRES_DB=orders postgres:16 -c max_connections=250
 python -m venv .venv && . .venv/bin/activate
 pip install -r requirements.txt -r requirements-dev.txt
