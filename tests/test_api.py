@@ -1,8 +1,12 @@
 """Route tests against a seeded database (python -m scripts.seed_db --scale 0.01).
 
-Partner calls are replaced with fixed responses; skipped when Postgres is unreachable.
+Partner calls use a mock transport; skipped when Postgres is unreachable.
 """
 
+import asyncio
+import json
+
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import text
@@ -12,20 +16,42 @@ from app.db import engine
 
 
 @pytest.fixture(scope="module")
-def client():
+def seeded_db():
     try:
         with engine.connect() as conn:
             conn.execute(text("select 1 from orders limit 1"))
     except Exception:
         pytest.skip("seeded Postgres not available")
-    return TestClient(main.app)
 
 
-@pytest.fixture(autouse=True)
+def _partner_response(request):
+    if request.url.path == "/inventory/batch":
+        items = json.loads(request.content)["items"]
+        return httpx.Response(200, json={"items": [
+            {"sku": item["sku"], "available": item["quantity"] < 5} for item in items
+        ]})
+    if request.url.path == "/tax/quote":
+        return httpx.Response(200, json={"tax": "1.00"})
+    if request.url.path == "/shipping/estimate":
+        return httpx.Response(200, json={"cost": "5.00", "days": 3})
+    raise AssertionError(f"Unexpected partner request: {request.url}")
+
+
+def _mock_partner_client(monkeypatch, handler):
+    monkeypatch.setattr(main.partners, "create_client", lambda: httpx.AsyncClient(
+        base_url="http://partners", transport=httpx.MockTransport(handler),
+    ))
+
+
+@pytest.fixture
 def fake_partners(monkeypatch):
-    monkeypatch.setattr(main.partners, "check_inventory", lambda sku, q: {"sku": sku, "available": True})
-    monkeypatch.setattr(main.partners, "quote_tax", lambda region, amount, classes: {"tax": "1.00"})
-    monkeypatch.setattr(main.partners, "estimate_shipping", lambda region, w: {"cost": "5.00", "days": 3})
+    _mock_partner_client(monkeypatch, _partner_response)
+
+
+@pytest.fixture
+def client(seeded_db, fake_partners):
+    with TestClient(main.app) as client:
+        yield client
 
 
 def test_get_order(client):
@@ -57,3 +83,53 @@ def test_quote(client):
 def test_unknown_sku_is_422(client):
     resp = client.post("/quotes", json={"customer_id": 1, "items": [{"sku": "NOPE", "quantity": 1}]})
     assert resp.status_code == 422
+
+
+@pytest.mark.parametrize("path,expected_paths", [
+    ("/orders/1", {"/inventory/batch", "/tax/quote"}),
+    ("/quotes", {"/inventory/batch", "/tax/quote", "/shipping/estimate"}),
+])
+def test_partner_requests_overlap_and_batch_inventory(seeded_db, monkeypatch, path, expected_paths):
+    received = {}
+    all_started = None
+
+    async def wait_for_partners(request):
+        nonlocal all_started
+        if all_started is None:
+            all_started = asyncio.Event()
+        assert request.method == "POST"
+        partner_path = request.url.path
+        assert partner_path in expected_paths and partner_path not in received
+        received[partner_path] = json.loads(request.content)
+        if received.keys() == expected_paths:
+            all_started.set()
+        await asyncio.wait_for(all_started.wait(), timeout=2)
+        return _partner_response(request)
+
+    _mock_partner_client(monkeypatch, wait_for_partners)
+    with TestClient(main.app) as client:
+        if path == "/quotes":
+            items = [{"sku": "SKU-00001", "quantity": 2}, {"sku": "SKU-00001", "quantity": 5}]
+            resp = client.post(path, json={"customer_id": 1, "items": items})
+            assert received["/inventory/batch"]["items"] == items
+        else:
+            resp = client.get(path)
+
+    assert resp.status_code == 200
+    lines = resp.json()["lines"]
+    assert lines
+    assert received["/inventory/batch"]["items"] == [
+        {"sku": line["sku"], "quantity": line["quantity"]} for line in lines
+    ]
+    assert [line["in_stock"] for line in lines] == [line["quantity"] < 5 for line in lines]
+
+
+def test_partner_http_failure_is_not_a_successful_order(seeded_db, monkeypatch):
+    def unavailable_inventory(request):
+        if request.url.path == "/inventory/batch":
+            return httpx.Response(503)
+        return _partner_response(request)
+
+    _mock_partner_client(monkeypatch, unavailable_inventory)
+    with TestClient(main.app, raise_server_exceptions=False) as client:
+        assert client.get("/orders/1").status_code == 500
