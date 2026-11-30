@@ -34,7 +34,9 @@ class AiohttpTransport(httpx.AsyncBaseTransport):
         if self._session is None:
             self._session = aiohttp.ClientSession(
                 connector=aiohttp.TCPConnector(limit=self._max_connections),
+                cookie_jar=aiohttp.DummyCookieJar(),
                 auto_decompress=False,
+                trust_env=True,
             )
         timeout = request.extensions.get("timeout", {})
         body = await request.aread()
@@ -46,7 +48,7 @@ class AiohttpTransport(httpx.AsyncBaseTransport):
                 data=body,
                 allow_redirects=False,
                 timeout=aiohttp.ClientTimeout(
-                    total=None, sock_connect=timeout.get("connect"), sock_read=timeout.get("read")
+                    total=None, connect=timeout.get("connect"), sock_read=timeout.get("read")
                 ),
             ) as resp:
                 content = await resp.read()
