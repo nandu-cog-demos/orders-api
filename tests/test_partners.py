@@ -83,3 +83,14 @@ def test_aiohttp_transport_round_trips_and_times_out():
                     await http.post("/slow", json={})
 
     asyncio.run(run())
+
+
+def test_aiohttp_transport_uses_env_proxy_unless_bypassed(monkeypatch):
+    from app.partners import AiohttpTransport
+
+    monkeypatch.setenv("HTTP_PROXY", "http://proxy.internal:3128")
+    monkeypatch.setenv("NO_PROXY", "bypass.internal")
+    transport = AiohttpTransport(4)
+    proxy, _ = transport._proxy_for(httpx.URL("http://partners.internal/tax/quote"))
+    assert str(proxy) == "http://proxy.internal:3128"
+    assert transport._proxy_for(httpx.URL("http://bypass.internal/tax/quote")) == (None, None)

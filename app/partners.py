@@ -5,6 +5,8 @@ from decimal import Decimal
 
 import aiohttp
 import httpx
+from aiohttp.helpers import get_env_proxy_for_url
+from yarl import URL
 
 from app.config import PARTNER_BASE_URL, PARTNER_TIMEOUT_S
 
@@ -29,6 +31,17 @@ class AiohttpTransport(httpx.AsyncBaseTransport):
     def __init__(self, max_connections: int):
         self._max_connections = max_connections
         self._session: aiohttp.ClientSession | None = None
+        self._proxies: dict[tuple, tuple] = {}
+
+    def _proxy_for(self, url: httpx.URL) -> tuple:
+        # Env proxies resolved once per origin; aiohttp's trust_env re-reads env and netrc per request.
+        key = (url.scheme, url.host, url.port)
+        if key not in self._proxies:
+            try:
+                self._proxies[key] = get_env_proxy_for_url(URL(str(url)))
+            except LookupError:
+                self._proxies[key] = (None, None)
+        return self._proxies[key]
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         if self._session is None:
@@ -36,10 +49,10 @@ class AiohttpTransport(httpx.AsyncBaseTransport):
                 connector=aiohttp.TCPConnector(limit=self._max_connections),
                 cookie_jar=aiohttp.DummyCookieJar(),
                 auto_decompress=False,
-                trust_env=True,
             )
         timeout = request.extensions.get("timeout", {})
         body = await request.aread()
+        proxy, proxy_auth = self._proxy_for(request.url)
         try:
             async with self._session.request(
                 request.method,
@@ -47,6 +60,8 @@ class AiohttpTransport(httpx.AsyncBaseTransport):
                 headers=request.headers,
                 data=body,
                 allow_redirects=False,
+                proxy=proxy,
+                proxy_auth=proxy_auth,
                 timeout=aiohttp.ClientTimeout(
                     total=None, connect=timeout.get("connect"), sock_read=timeout.get("read")
                 ),
