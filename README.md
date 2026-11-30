@@ -28,10 +28,15 @@ k6 run bench/k6/orders.js                 # RATE=500 DURATION=60s by default
 pytest
 ```
 
+Each API worker caches promotions and volume tiers for 30 seconds by default.
+Set `PRICING_RULES_TTL_S` to change how quickly workers pick up catalog changes.
+Promotion start and end times still apply to each request.
+
 ## Layout
 
 - `app/` the service: `main.py` routes, `pricing.py` pricing engine, `catalog.py` pricing inputs, `partners.py` partner clients
+- `migrations/` SQL to run once on existing databases (fresh ones get the schema from `scripts/seed_db.py`)
 - `stubs/partners.py` local stand-ins for the inventory, tax and shipping providers
 - `scripts/seed_db.py` deterministic seed data (`--scale` to shrink or grow it)
-- `bench/k6/orders.js` the benchmark; `bench/report.py` turns its output into the chart data and PR comment
+- `bench/k6/orders.js` the benchmark; `bench/report.py` turns its output into the chart data and PR comment; `bench/db_profile.py` compares queries and CPU per request against main
 - `.github/workflows/benchmark.yml` tests plus the k6 run on every PR, every merge to main and nightly
