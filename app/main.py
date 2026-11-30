@@ -24,7 +24,7 @@ from app.schemas import (
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     async with partners.create_client() as client:
-        yield {"partner_client": client}
+        yield {"partner_client": client, "order_preparation_slots": asyncio.Semaphore(8)}
 
 
 app = FastAPI(title="Orders API", version="1.4.0", lifespan=lifespan)
@@ -96,7 +96,8 @@ def _prepare_order(order_id: int):
 
 @app.get("/orders/{order_id}", response_model=OrderOut)
 async def get_order(order_id: int, request: Request):
-    order, priced, details = await run_in_threadpool(_prepare_order, order_id)
+    async with request.state.order_preparation_slots:
+        order, priced, details = await run_in_threadpool(_prepare_order, order_id)
     client = request.state.partner_client
     stock, tax = await asyncio.gather(
         partners.check_inventory_batch(client, [(line.sku, line.quantity) for line in priced.lines]),
@@ -174,7 +175,8 @@ def _prepare_quote(req: QuoteRequest):
 
 @app.post("/quotes", response_model=QuoteOut)
 async def create_quote(req: QuoteRequest, request: Request):
-    customer_id, region, priced, details, weight = await run_in_threadpool(_prepare_quote, req)
+    async with request.state.order_preparation_slots:
+        customer_id, region, priced, details, weight = await run_in_threadpool(_prepare_quote, req)
     client = request.state.partner_client
     stock, tax, shipping = await asyncio.gather(
         partners.check_inventory_batch(client, [(line.sku, line.quantity) for line in priced.lines]),

@@ -12,6 +12,7 @@ def create_client() -> httpx.AsyncClient:
         base_url=PARTNER_BASE_URL,
         timeout=PARTNER_TIMEOUT_S,
         follow_redirects=True,
+        limits=httpx.Limits(max_connections=100, max_keepalive_connections=100),
     )
 
 
