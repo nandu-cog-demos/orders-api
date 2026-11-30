@@ -6,6 +6,7 @@ import { check } from 'k6';
 const BASE = __ENV.BASE_URL || 'http://localhost:8000';
 const RATE = parseInt(__ENV.RATE || '500', 10);
 const DURATION = __ENV.DURATION || '60s';
+const TIMEOUT = __ENV.TIMEOUT || '10s';
 const ORDERS = parseInt(__ENV.N_ORDERS || '200000', 10);
 const CUSTOMERS = parseInt(__ENV.N_CUSTOMERS || '20000', 10);
 const PRODUCTS = parseInt(__ENV.N_PRODUCTS || '4000', 10);
@@ -54,10 +55,11 @@ const recentOrder = () => ORDERS - Math.floor(ORDERS * Math.pow(Math.random(), 3
 export function traffic() {
   const r = Math.random();
   if (r < 0.5) {
-    const res = http.get(`${BASE}/orders/${recentOrder()}`, { tags: { endpoint: 'get_order', name: 'GET /orders/{id}' } });
+    const res = http.get(`${BASE}/orders/${recentOrder()}`, { timeout: TIMEOUT, tags: { endpoint: 'get_order', name: 'GET /orders/{id}' } });
     check(res, { 'order 200': (x) => x.status === 200 });
   } else if (r < 0.7) {
     const res = http.get(`${BASE}/customers/${rand(Math.floor(CUSTOMERS / 4))}/orders?limit=10`, {
+      timeout: TIMEOUT,
       tags: { endpoint: 'customer_orders', name: 'GET /customers/{id}/orders' },
     });
     check(res, { 'history 200': (x) => x.status === 200 });
@@ -67,6 +69,7 @@ export function traffic() {
     for (let i = 0; i < n; i++) items.push({ sku: sku(), quantity: [1, 2, 5, 10, 25][rand(5) - 1] });
     const body = JSON.stringify({ customer_id: rand(CUSTOMERS), items, promo_codes: [`PROMO${String(rand(400)).padStart(3, '0')}`] });
     const res = http.post(`${BASE}/quotes`, body, {
+      timeout: TIMEOUT,
       headers: { 'Content-Type': 'application/json' },
       tags: { endpoint: 'create_quote', name: 'POST /quotes' },
     });
