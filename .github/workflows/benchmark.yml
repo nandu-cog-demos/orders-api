@@ -51,7 +51,7 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - run: pip install -r requirements.txt
+      - run: pip install -r requirements.txt -r requirements-dev.txt # db_profile.py uses TestClient (httpx)
       - name: Start Postgres
         run: |
           docker run -d --name pg -p 5432:5432 -e POSTGRES_USER=orders -e POSTGRES_PASSWORD=orders \
@@ -59,6 +59,16 @@ jobs:
           for i in $(seq 1 30); do docker exec pg pg_isready -h localhost -U orders && break; sleep 1; done
       - name: Seed database
         run: python -m scripts.seed_db --scale 1
+      - name: Profile queries and CPU per request (main vs PR)
+        if: github.event_name == 'pull_request'
+        continue-on-error: true # never block the k6 run
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          git fetch --depth=1 "https://github.com/${{ github.repository }}.git" "$BASE_REF"
+          git worktree add ../base FETCH_HEAD
+          python bench/db_profile.py run --app-dir ../base --out bench/out/profile-main.json
+          python bench/db_profile.py run --out bench/out/profile-pr.json
       - name: Start partner stubs and API
         run: |
           nohup uvicorn stubs.partners:app --port 9000 --workers 2 --log-level warning --no-access-log > stubs.log 2>&1 &
@@ -73,7 +83,11 @@ jobs:
           git fetch --depth=1 "https://github.com/${{ github.repository }}.git" gh-pages || exit 0
           git show FETCH_HEAD:dev/bench/data.js > bench/out/data.js || true
       - name: Build report
-        run: python bench/report.py bench/out/k6-summary.json --baseline bench/out/data.js
+        run: |
+          python bench/report.py bench/out/k6-summary.json --baseline bench/out/data.js
+          if [ -f bench/out/profile-pr.json ]; then
+            python bench/db_profile.py compare bench/out/profile-main.json bench/out/profile-pr.json >> bench/out/summary.md
+          fi
       - run: cat bench/out/summary.md >> "$GITHUB_STEP_SUMMARY"
       - name: Comment before/after on the PR
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
