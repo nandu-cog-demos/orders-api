@@ -1,6 +1,11 @@
-from datetime import datetime
-from decimal import Decimal
+from dataclasses import replace
+from datetime import datetime, timedelta
+from decimal import Decimal, localcontext
+from random import Random
 
+import pytest
+
+from app import pricing
 from app.pricing import Line, PromoRule, TierRule, price_order
 
 NOW = datetime(2026, 11, 20)
@@ -61,3 +66,75 @@ def test_region_fx_applies_to_totals():
     priced = price_order([Line("SKU-1", 1, 1, Decimal("10.00"))], "standard", "CA", [], [], now=NOW)
     assert priced.currency == "CA"
     assert priced.subtotal == Decimal("13.60")
+
+
+@pytest.fixture
+def native_stack(monkeypatch):
+    native = pytest.importorskip("orders_pricing_native")
+    calls = []
+
+    def select_stack(values, headroom):
+        calls.append((values, headroom))
+        return native.select_stack(values, headroom)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pricing, "_select_stack", select_stack)
+        yield calls
+
+
+def test_native_pricing_parity(native_stack, monkeypatch):
+    rng = Random(72)
+    for case in range(250):
+        lines = [
+            Line(f"SKU-{i}", rng.randrange(1, 4), rng.randrange(1, 26), Decimal(rng.randrange(1, 50000)).scaleb(-3))
+            for i in range(1, rng.randrange(2, 7))
+        ]
+        promotions = [
+            replace(
+                promo(
+                    i, pct=str(Decimal(rng.randrange(5001)).scaleb(-2)),
+                    amount=str(Decimal(rng.randrange(100)).scaleb(-3)),
+                    stackable=rng.random() < 0.8,
+                    category_id=rng.choice([None, None, 1, 2, 3]),
+                    code=rng.choice([None, None, "VIP", "OTHER"]),
+                    min_tier=rng.choice(list(pricing.TIER_RANK)),
+                    min_quantity=rng.randrange(1, 5),
+                ),
+                ends_at=NOW + timedelta(days=rng.choice([-1, 0, 1, 100])),
+            )
+            for i in range(case % 30)
+        ]
+        tiers = [TierRule(category, 5, Decimal("2.50")) for category in range(1, 4)]
+        args = (
+            lines, rng.choice(list(pricing.TIER_RANK)), rng.choice([*pricing.REGION_FX, "NZ"]),
+            promotions, tiers, rng.choice([None, ["vip"], ["Vip", "Other"]]), NOW,
+        )
+        with monkeypatch.context() as patch:
+            patch.setattr(pricing, "_select_stack", None)
+            expected = price_order(*args)
+        assert repr(price_order(*args)) == repr(expected)
+    assert len(native_stack) >= 100
+
+
+@pytest.mark.parametrize(
+    ("amounts", "expected"),
+    [
+        (["5.005"] * 10, [10, 9, 8, 7, 6, 5, 4, 3]),
+        (["25", "20", "45"], [3]),
+        (["0.005", "0.015"], [2]),
+    ],
+)
+def test_native_stack_tie_breaking_and_half_even(native_stack, amounts, expected):
+    promos = [promo(i, amount=amount, stackable=True) for i, amount in enumerate(amounts, 1)]
+    priced = price_order([Line("SKU-1", 1, 1, Decimal("100.00"))], "standard", "US", promos, [], now=NOW)
+    assert priced.lines[0].applied_promotions == expected
+    assert len(native_stack) == 1
+
+
+@pytest.mark.parametrize(("precision", "unit_price"), [(10, "100.00"), (28, "10000000000000.00")])
+def test_native_falls_back_for_decimal_limits(native_stack, precision, unit_price):
+    promos = [promo(1, pct="5", stackable=True), promo(2, pct="10", stackable=True)]
+    with localcontext(prec=precision):
+        priced = price_order([Line("SKU-1", 1, 1, Decimal(unit_price))], "standard", "US", promos, [], now=NOW)
+    assert priced.lines[0].applied_promotions == [2, 1]
+    assert not native_stack
