@@ -3,6 +3,7 @@ import asyncio
 import httpx
 import pytest
 
+from app import partners
 from app.partners import PartnerClient, check_inventory_batch
 
 
@@ -85,12 +86,24 @@ def test_aiohttp_transport_round_trips_and_times_out():
     asyncio.run(run())
 
 
-def test_aiohttp_transport_uses_env_proxy_unless_bypassed(monkeypatch):
+@pytest.mark.parametrize(
+    ("env", "url", "proxied"),
+    [
+        ({"HTTP_PROXY": "http://proxy.internal:3128"}, "http://partners.internal/tax/quote", True),
+        ({"ALL_PROXY": "http://proxy.internal:3128"}, "http://partners.internal/tax/quote", True),
+        ({"HTTPS_PROXY": "https://proxy.internal:3128"}, "https://partners.internal/tax/quote", True),
+        ({"HTTP_PROXY": "http://proxy.internal:3128", "NO_PROXY": "bypass.internal"}, "http://bypass.internal/x", False),
+        ({"HTTP_PROXY": "http://proxy.internal:3128", "NO_PROXY": "bypass.internal:9000"}, "http://bypass.internal:9000/x", False),
+        ({}, "http://partners.internal/tax/quote", False),
+    ],
+)
+def test_partner_client_routes_env_proxies_like_httpx(monkeypatch, env, url, proxied):
     from app.partners import AiohttpTransport
 
-    monkeypatch.setenv("HTTP_PROXY", "http://proxy.internal:3128")
-    monkeypatch.setenv("NO_PROXY", "bypass.internal")
-    transport = AiohttpTransport(4)
-    proxy, _ = transport._proxy_for(httpx.URL("http://partners.internal/tax/quote"))
-    assert str(proxy) == "http://proxy.internal:3128"
-    assert transport._proxy_for(httpx.URL("http://bypass.internal/tax/quote")) == (None, None)
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    client = partners.create_client()
+    transport = client._transport_for_url(httpx.URL(url))
+    assert isinstance(transport, httpx.AsyncHTTPTransport if proxied else AiohttpTransport)
