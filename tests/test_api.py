@@ -44,7 +44,7 @@ def _mock_partner_client(monkeypatch, handler):
 
 
 @pytest.fixture
-def fake_partners(monkeypatch):
+def fake_partners(monkeypatch, isolated_pricing_rules):
     _mock_partner_client(monkeypatch, _partner_response)
 
 
@@ -166,3 +166,28 @@ def test_quote_looks_up_skus_in_one_query(client, query_count):
     items = [{"sku": f"SKU-{i:05d}", "quantity": 1} for i in range(1, 6)]
     assert client.post("/quotes", json={"customer_id": 1, "items": items}).status_code == 200
     assert query_count["n"] <= 4
+
+
+def test_order_and_quote_share_cached_pricing_rules(client, monkeypatch):
+    monkeypatch.setattr(main.catalog, "PRICING_RULES_TTL_S", 30)
+    loads = []
+    load_rules = main.catalog._load_rules
+
+    def track_load(session):
+        loads.append(None)
+        return load_rules(session)
+
+    monkeypatch.setattr(main.catalog, "_load_rules", track_load)
+    quote_request = {"customer_id": 1, "items": [{"sku": "SKU-00001", "quantity": 10}]}
+
+    cold_order = client.get("/orders/1")
+    main.catalog.invalidate_pricing_rules()
+    cold_quote = client.post("/quotes", json=quote_request)
+    warm_order = client.get("/orders/1")
+    warm_quote = client.post("/quotes", json=quote_request)
+
+    assert cold_order.status_code == warm_order.status_code == 200
+    assert cold_quote.status_code == warm_quote.status_code == 200
+    assert warm_order.json() == cold_order.json()
+    assert warm_quote.json() == cold_quote.json()
+    assert len(loads) == 2
