@@ -172,7 +172,7 @@ async def get_order(order_id: int, request: Request):
 @app.get("/customers/{customer_id}/orders", response_model=list[OrderSummaryOut])
 def list_customer_orders(customer_id: int, limit: int = 10):
     with SessionLocal() as session:
-        rows = session.execute(_ORDER_HISTORY, {"customer_id": customer_id, "limit": min(limit, 50)}).all()
+        rows = session.execute(_ORDER_HISTORY, {"customer_id": customer_id, "limit": max(0, min(limit, 50))}).all()
         if not rows and session.execute(_CUSTOMER_EXISTS, {"customer_id": customer_id}).first() is None:
             raise HTTPException(404, "customer not found")
         return [
