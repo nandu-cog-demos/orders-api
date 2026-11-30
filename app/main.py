@@ -5,12 +5,11 @@ from decimal import Decimal
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from sqlalchemy import select
-from sqlalchemy.orm import joinedload, selectinload
+from sqlalchemy import bindparam, func, select
 
 from app import catalog, partners
 from app.db import SessionLocal
-from app.models import Customer, Order, OrderItem, Product
+from app.models import Category, Customer, Order, OrderItem, Product
 from app.pricing import Line, PricedLine, price_order
 from app.schemas import (
     LineOut,
@@ -38,8 +37,61 @@ class _LineDetails:
     tax_class: str
 
 
-def _line_details(product: Product) -> _LineDetails:
-    return _LineDetails(product.name, product.category.name, product.category.tax_class)
+@dataclass
+class _OrderHeader:
+    id: int
+    customer_id: int
+    status: str
+    created_at: object
+    shipping_region: str
+
+
+# Reads select plain columns in one statement each: no ORM instances, identity map or
+# follow-up relationship loads. Statements are built once so their cache keys are reused.
+_ORDER_ROWS = (
+    select(
+        Order.id, Order.customer_id, Order.status, Order.created_at, Order.shipping_region, Customer.tier,
+        OrderItem.quantity, OrderItem.unit_price,
+        Product.sku, Product.category_id, Product.name, Category.name, Category.tax_class,
+    )
+    .join(Customer, Customer.id == Order.customer_id)
+    .outerjoin(OrderItem, OrderItem.order_id == Order.id)
+    .outerjoin(Product, Product.id == OrderItem.product_id)
+    .outerjoin(Category, Category.id == Product.category_id)
+    .where(Order.id == bindparam("order_id"))
+    .order_by(OrderItem.id)
+)
+
+_RECENT_ORDERS = (
+    select(Order.id, Order.status, Order.created_at)
+    .where(Order.customer_id == bindparam("customer_id"))
+    .order_by(Order.created_at.desc())
+    .limit(bindparam("limit"))
+    .subquery()
+)
+_ORDER_HISTORY = (
+    select(
+        _RECENT_ORDERS.c.id,
+        _RECENT_ORDERS.c.status,
+        _RECENT_ORDERS.c.created_at,
+        func.coalesce(func.sum(OrderItem.quantity), 0),
+        func.coalesce(func.sum(OrderItem.unit_price * OrderItem.quantity), 0),
+    )
+    .outerjoin(OrderItem, OrderItem.order_id == _RECENT_ORDERS.c.id)
+    .group_by(_RECENT_ORDERS.c.id, _RECENT_ORDERS.c.status, _RECENT_ORDERS.c.created_at)
+    .order_by(_RECENT_ORDERS.c.created_at.desc())
+)
+_CUSTOMER_EXISTS = select(Customer.id).where(Customer.id == bindparam("customer_id"))
+
+_QUOTE_CUSTOMER = select(Customer.id, Customer.tier, Customer.region).where(Customer.id == bindparam("customer_id"))
+_QUOTE_PRODUCTS = (
+    select(
+        Product.sku, Product.category_id, Product.base_price, Product.weight_kg,
+        Product.name, Category.name, Category.tax_class,
+    )
+    .join(Category, Category.id == Product.category_id)
+    .where(Product.sku.in_(bindparam("skus", expanding=True)))
+)
 
 
 def _line_outputs(lines: list[PricedLine], details: list[_LineDetails], stock: list[bool]) -> list[LineOut]:
@@ -78,26 +130,17 @@ def _totals(priced, tax: Decimal, shipping: Decimal) -> TotalsOut:
 
 def _prepare_order(order_id: int):
     with SessionLocal() as session:
-        order = session.scalars(
-            select(Order)
-            .where(Order.id == order_id)
-            .options(
-                joinedload(Order.customer),
-                selectinload(Order.items).joinedload(OrderItem.product).joinedload(Product.category),
-            )
-        ).first()
-        if order is None:
+        rows = session.execute(_ORDER_ROWS, {"order_id": order_id}).all()
+        if not rows:
             raise HTTPException(404, "order not found")
-
-        customer = order.customer
+        first = rows[0]
+        order = _OrderHeader(first[0], first[1], first[2], first[3], first[4])
+        items = [row for row in rows if row[8] is not None]
         promotions, tiers = catalog.pricing_rules(session)
 
-        lines = [
-            Line(item.product.sku, item.product.category_id, item.quantity, item.unit_price)
-            for item in order.items
-        ]
-        priced = price_order(lines, customer.tier, order.shipping_region, promotions, tiers)
-        details = [_line_details(item.product) for item in order.items]
+        lines = [Line(row[8], row[9], row[6], row[7]) for row in items]
+        priced = price_order(lines, first[5], order.shipping_region, promotions, tiers)
+        details = [_LineDetails(row[10], row[11], row[12]) for row in items]
         return order, priced, details
 
 
@@ -128,47 +171,32 @@ async def get_order(order_id: int, request: Request):
 @app.get("/customers/{customer_id}/orders", response_model=list[OrderSummaryOut])
 def list_customer_orders(customer_id: int, limit: int = 10):
     with SessionLocal() as session:
-        customer = session.get(Customer, customer_id)
-        if customer is None:
+        rows = session.execute(_ORDER_HISTORY, {"customer_id": customer_id, "limit": min(limit, 50)}).all()
+        if not rows and session.execute(_CUSTOMER_EXISTS, {"customer_id": customer_id}).first() is None:
             raise HTTPException(404, "customer not found")
-
-        orders = session.scalars(
-            select(Order)
-            .where(Order.customer_id == customer_id)
-            .order_by(Order.created_at.desc())
-            .limit(min(limit, 50))
-            .options(selectinload(Order.items))
-        ).all()
-
-        summaries = []
-        for order in orders:
-            subtotal = sum((i.unit_price * i.quantity for i in order.items), Decimal("0"))
-            summaries.append(
-                OrderSummaryOut(
-                    id=order.id,
-                    status=order.status,
-                    created_at=order.created_at.isoformat(),
-                    item_count=sum(i.quantity for i in order.items),
-                    subtotal=subtotal,
-                )
+        return [
+            OrderSummaryOut(
+                id=order_id,
+                status=status,
+                created_at=created_at.isoformat(),
+                item_count=item_count,
+                subtotal=subtotal,
             )
-        return summaries
+            for order_id, status, created_at, item_count, subtotal in rows
+        ]
 
 
 def _prepare_quote(req: QuoteRequest):
     with SessionLocal() as session:
-        customer = session.get(Customer, req.customer_id)
+        customer = session.execute(_QUOTE_CUSTOMER, {"customer_id": req.customer_id}).first()
         if customer is None:
             raise HTTPException(404, "customer not found")
-        region = req.shipping_region or customer.region
+        customer_id, tier, customer_region = customer
+        region = req.shipping_region or customer_region
 
         by_sku = {
-            p.sku: p
-            for p in session.scalars(
-                select(Product)
-                .where(Product.sku.in_({item.sku for item in req.items}))
-                .options(joinedload(Product.category))
-            )
+            row[0]: row
+            for row in session.execute(_QUOTE_PRODUCTS, {"skus": list({item.sku for item in req.items})})
         }
         products = []
         for item in req.items:
@@ -178,14 +206,11 @@ def _prepare_quote(req: QuoteRequest):
             products.append(product)
 
         promotions, tiers = catalog.pricing_rules(session)
-        lines = [
-            Line(p.sku, p.category_id, item.quantity, p.base_price)
-            for p, item in zip(products, req.items)
-        ]
-        priced = price_order(lines, customer.tier, region, promotions, tiers, req.promo_codes)
-        details = [_line_details(product) for product in products]
-        weight = sum((p.weight_kg * item.quantity for p, item in zip(products, req.items)), Decimal("0"))
-        return customer.id, region, priced, details, weight
+        lines = [Line(p[0], p[1], item.quantity, p[2]) for p, item in zip(products, req.items)]
+        priced = price_order(lines, tier, region, promotions, tiers, req.promo_codes)
+        details = [_LineDetails(p[4], p[5], p[6]) for p in products]
+        weight = sum((p[3] * item.quantity for p, item in zip(products, req.items)), Decimal("0"))
+        return customer_id, region, priced, details, weight
 
 
 @app.post("/quotes", response_model=QuoteOut)
