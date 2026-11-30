@@ -11,6 +11,7 @@ another checkout (e.g. main) so both sides replay identical requests and can be 
 
 import argparse
 import hashlib
+import inspect
 import json
 import os
 import random
@@ -54,10 +55,35 @@ def requests_mix(n: int, seed: int) -> list[tuple[str, str, str, dict | None]]:
 
 
 def fake_partners(partners) -> None:
+    """Swap in deterministic partner fakes, matching sync (one call per SKU) or async (batched) clients."""
     cents = Decimal("0.01")
-    partners.check_inventory = lambda sku, q: {"sku": sku, "available": (zlib.crc32(sku.encode()) + q) % 7 != 0}
-    partners.quote_tax = lambda region, amount, classes: {"tax": str((Decimal(amount) * Decimal("0.08")).quantize(cents))}
-    partners.estimate_shipping = lambda region, w: {"cost": str((5 + Decimal(w) / 2).quantize(cents)), "days": 3}
+
+    def available(sku, q):
+        return (zlib.crc32(sku.encode()) + q) % 7 != 0
+
+    def tax(region, amount, classes):
+        return {"tax": str((Decimal(amount) * Decimal("0.08")).quantize(cents))}
+
+    def shipping(region, w):
+        return {"cost": str((5 + Decimal(w) / 2).quantize(cents)), "days": 3}
+
+    if inspect.iscoroutinefunction(partners.quote_tax):
+        async def check_inventory_batch(_client, items):
+            return [available(sku, q) for sku, q in items]
+
+        async def quote_tax(_client, *args):
+            return tax(*args)
+
+        async def estimate_shipping(_client, *args):
+            return shipping(*args)
+
+        partners.check_inventory_batch = check_inventory_batch
+        partners.quote_tax = quote_tax
+        partners.estimate_shipping = estimate_shipping
+    else:
+        partners.check_inventory = lambda sku, q: {"sku": sku, "available": available(sku, q)}
+        partners.quote_tax = tax
+        partners.estimate_shipping = shipping
 
 
 def run(args) -> None:
@@ -76,21 +102,21 @@ def run(args) -> None:
         nonlocal queries
         queries += 1
 
-    client = TestClient(main.app)
-    for _, method, url, body in requests_mix(args.warmup, args.seed + 1):
-        client.request(method, url, json=body)
+    with TestClient(main.app) as client:  # runs the app lifespan, if any
+        for _, method, url, body in requests_mix(args.warmup, args.seed + 1):
+            client.request(method, url, json=body)
 
-    stats = {e: {"queries": [], "cpu_ms": [], "wall_ms": []} for e in ENDPOINTS}
-    digests = {e: hashlib.sha256() for e in ENDPOINTS}
-    for endpoint, method, url, body in requests_mix(args.requests, args.seed):
-        q0, c0, t0 = queries, time.process_time(), time.perf_counter()
-        resp = client.request(method, url, json=body)
-        wall, cpu = time.perf_counter() - t0, time.process_time() - c0
-        s = stats[endpoint]
-        s["queries"].append(queries - q0)
-        s["cpu_ms"].append(cpu * 1000)
-        s["wall_ms"].append(wall * 1000)
-        digests[endpoint].update(f"{method} {url} {resp.status_code}\n".encode() + resp.content + b"\n")
+        stats = {e: {"queries": [], "cpu_ms": [], "wall_ms": []} for e in ENDPOINTS}
+        digests = {e: hashlib.sha256() for e in ENDPOINTS}
+        for endpoint, method, url, body in requests_mix(args.requests, args.seed):
+            q0, c0, t0 = queries, time.process_time(), time.perf_counter()
+            resp = client.request(method, url, json=body)
+            wall, cpu = time.perf_counter() - t0, time.process_time() - c0
+            s = stats[endpoint]
+            s["queries"].append(queries - q0)
+            s["cpu_ms"].append(cpu * 1000)
+            s["wall_ms"].append(wall * 1000)
+            digests[endpoint].update(f"{method} {url} {resp.status_code}\n".encode() + resp.content + b"\n")
 
     result = {}
     for e in ENDPOINTS:
