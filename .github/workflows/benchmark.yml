@@ -1,0 +1,106 @@
+name: benchmark
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 10 * * *" # nightly, 2am Pacific
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: benchmark-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DATABASE_URL: postgresql+psycopg://orders:orders@localhost:5432/orders
+  PARTNER_BASE_URL: http://localhost:9000
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt -r requirements-dev.txt
+      - name: Start Postgres
+        run: |
+          docker run -d --name pg -p 5432:5432 -e POSTGRES_USER=orders -e POSTGRES_PASSWORD=orders -e POSTGRES_DB=orders postgres:16
+          for i in $(seq 1 30); do docker exec pg pg_isready -h localhost -U orders && break; sleep 1; done
+      - run: python -m scripts.seed_db --scale 0.01
+      - run: pytest -q
+
+  k6:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # push chart history to gh-pages
+      pull-requests: write # before/after comment
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Start Postgres
+        run: |
+          docker run -d --name pg -p 5432:5432 -e POSTGRES_USER=orders -e POSTGRES_PASSWORD=orders \
+            -e POSTGRES_DB=orders postgres:16 -c max_connections=250 -c shared_buffers=512MB
+          for i in $(seq 1 30); do docker exec pg pg_isready -h localhost -U orders && break; sleep 1; done
+      - name: Seed database
+        run: python -m scripts.seed_db --scale 1
+      - name: Start partner stubs and API
+        run: |
+          nohup uvicorn stubs.partners:app --port 9000 --workers 2 --log-level warning --no-access-log > stubs.log 2>&1 &
+          nohup uvicorn app.main:app --port 8000 --workers 4 --log-level warning --no-access-log > app.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf localhost:8000/healthz && curl -sf localhost:9000/docs > /dev/null && break; sleep 1; done
+      - uses: grafana/setup-k6-action@v1
+      - name: Run k6 (500 rps)
+        # Thresholds are reported, not enforced here: regressions fail via the alert below.
+        run: mkdir -p bench/out && k6 run --quiet --summary-export bench/out/k6-summary.json bench/k6/orders.js || true
+      - name: Load main's latest result
+        run: |
+          git fetch --depth=1 "https://github.com/${{ github.repository }}.git" gh-pages || exit 0
+          git show FETCH_HEAD:dev/bench/data.js > bench/out/data.js || true
+      - name: Build report
+        run: python bench/report.py bench/out/k6-summary.json --baseline bench/out/data.js
+      - run: cat bench/out/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Comment before/after on the PR
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        uses: marocchino/sticky-pull-request-comment@v2
+        with:
+          header: k6-benchmark
+          path: bench/out/summary.md
+      - name: Chart history and flag regressions
+        uses: benchmark-action/github-action-benchmark@v1
+        with:
+          name: Orders API k6 (500 rps)
+          tool: customSmallerIsBetter
+          output-file-path: bench/out/benchmark.json
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          gh-pages-branch: gh-pages
+          benchmark-data-dir-path: dev/bench
+          auto-push: ${{ github.event_name != 'pull_request' }}
+          save-data-file: ${{ github.event_name != 'pull_request' }}
+          alert-threshold: "125%"
+          comment-on-alert: true
+          fail-on-alert: true
+          summary-always: true
+      - name: Service logs
+        if: always()
+        run: tail -n 50 app.log stubs.log || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: k6-results
+          path: bench/out/
