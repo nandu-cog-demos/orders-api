@@ -35,7 +35,10 @@ async def check_inventory_batch(client: PartnerClient, items: list[tuple[str, in
         json={"items": [{"sku": sku, "quantity": quantity} for sku, quantity in items]},
     )
     resp.raise_for_status()
-    return [item["available"] for item in resp.json()["items"]]
+    stock = resp.json()["items"]
+    if [item.get("sku") for item in stock] != [sku for sku, _ in items]:
+        raise ValueError("Inventory batch response SKUs do not match the requested SKU sequence")
+    return [item["available"] for item in stock]
 
 
 async def quote_tax(client: PartnerClient, region: str, amount: Decimal, tax_classes: list[str]) -> dict:
