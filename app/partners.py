@@ -1,10 +1,21 @@
 """Clients for partner services: inventory, tax and shipping."""
 
+import asyncio
 from decimal import Decimal
 
 import httpx
 
 from app.config import PARTNER_BASE_URL, PARTNER_TIMEOUT_S
+
+
+class PartnerClient:
+    def __init__(self, client: httpx.AsyncClient):
+        self._client = client
+        self._request_slots = asyncio.Semaphore(16)
+
+    async def post(self, path: str, *, json: dict) -> httpx.Response:
+        async with self._request_slots:
+            return await self._client.post(path, json=json)
 
 
 def create_client() -> httpx.AsyncClient:
@@ -16,7 +27,7 @@ def create_client() -> httpx.AsyncClient:
     )
 
 
-async def check_inventory_batch(client: httpx.AsyncClient, items: list[tuple[str, int]]) -> list[bool]:
+async def check_inventory_batch(client: PartnerClient, items: list[tuple[str, int]]) -> list[bool]:
     if not items:
         return []
     resp = await client.post(
@@ -27,7 +38,7 @@ async def check_inventory_batch(client: httpx.AsyncClient, items: list[tuple[str
     return [item["available"] for item in resp.json()["items"]]
 
 
-async def quote_tax(client: httpx.AsyncClient, region: str, amount: Decimal, tax_classes: list[str]) -> dict:
+async def quote_tax(client: PartnerClient, region: str, amount: Decimal, tax_classes: list[str]) -> dict:
     resp = await client.post(
         "/tax/quote",
         json={"region": region, "amount": str(amount), "tax_classes": tax_classes},
@@ -36,7 +47,7 @@ async def quote_tax(client: httpx.AsyncClient, region: str, amount: Decimal, tax
     return resp.json()
 
 
-async def estimate_shipping(client: httpx.AsyncClient, region: str, weight_kg: Decimal) -> dict:
+async def estimate_shipping(client: PartnerClient, region: str, weight_kg: Decimal) -> dict:
     resp = await client.post(
         "/shipping/estimate",
         json={"region": region, "weight_kg": str(weight_kg)},

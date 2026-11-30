@@ -24,7 +24,7 @@ from app.schemas import (
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     async with partners.create_client() as client:
-        yield {"partner_client": client, "order_preparation_slots": asyncio.Semaphore(8)}
+        yield {"partner_client": partners.PartnerClient(client), "order_preparation_slots": asyncio.Semaphore(8)}
 
 
 app = FastAPI(title="Orders API", version="1.4.0", lifespan=lifespan)
