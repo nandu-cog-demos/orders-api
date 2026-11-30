@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from decimal import Decimal
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import bindparam, func, select
 
@@ -24,10 +24,19 @@ from app.schemas import (
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     async with partners.create_client() as client:
-        yield {"partner_client": partners.PartnerClient(client), "order_preparation_slots": asyncio.Semaphore(8)}
+        yield {
+            "partner_client": partners.PartnerClient(client),
+            "partner_request_slots": asyncio.Semaphore(12),
+            "order_preparation_slots": asyncio.Semaphore(8),
+        }
 
 
 app = FastAPI(title="Orders API", version="1.4.0", lifespan=lifespan)
+
+
+async def _admit_partner_request(request: Request):
+    async with request.state.partner_request_slots:
+        yield
 
 
 @dataclass
@@ -144,7 +153,7 @@ def _prepare_order(order_id: int):
         return order, priced, details
 
 
-@app.get("/orders/{order_id}", response_model=OrderOut)
+@app.get("/orders/{order_id}", response_model=OrderOut, dependencies=[Depends(_admit_partner_request)])
 async def get_order(order_id: int, request: Request):
     async with request.state.order_preparation_slots:
         order, priced, details = await run_in_threadpool(_prepare_order, order_id)
@@ -213,7 +222,7 @@ def _prepare_quote(req: QuoteRequest):
         return customer_id, region, priced, details, weight
 
 
-@app.post("/quotes", response_model=QuoteOut)
+@app.post("/quotes", response_model=QuoteOut, dependencies=[Depends(_admit_partner_request)])
 async def create_quote(req: QuoteRequest, request: Request):
     async with request.state.order_preparation_slots:
         customer_id, region, priced, details, weight = await run_in_threadpool(_prepare_quote, req)
