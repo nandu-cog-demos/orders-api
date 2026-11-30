@@ -135,6 +135,12 @@ def test_partner_http_failure_is_not_a_successful_order(seeded_db, monkeypatch):
         assert client.get("/orders/1").status_code == 500
 
 
+def test_negative_history_limit(client):
+    assert client.get("/customers/999999999/orders?limit=-1").status_code == 404
+    resp = client.get("/customers/1/orders?limit=-1")
+    assert resp.status_code == 200 and resp.json() == []
+
+
 @pytest.mark.parametrize("path", ["/orders/1", "/quotes"])
 def test_admission_waits_before_loading_and_pricing(seeded_db, monkeypatch, path):
     async def run():
