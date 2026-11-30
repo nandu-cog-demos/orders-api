@@ -60,6 +60,7 @@ def test_unknown_sku_is_422(client):
 
 
 def test_order_and_quote_share_cached_pricing_rules(client, monkeypatch):
+    monkeypatch.setattr(main.catalog, "PRICING_RULES_TTL_S", 30)
     loads = []
     load_rules = main.catalog._load_rules
 
