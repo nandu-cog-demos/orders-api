@@ -1,82 +1,101 @@
 """Clients for partner services: inventory, tax and shipping."""
 
 import asyncio
+import json as jsonlib
 from decimal import Decimal
 
 import aiohttp
 import httpx
-from httpx._utils import get_environment_proxies
+from httpx._utils import URLPattern, get_environment_proxies
 
 from app.config import PARTNER_BASE_URL, PARTNER_TIMEOUT_S
 
+_JSON_HEADERS = {"Content-Type": "application/json"}
+
+
+class PartnerError(Exception):
+    """A partner call that did not produce a usable response."""
+
+
+class PartnerTimeout(PartnerError):
+    pass
+
+
+class PartnerStatusError(PartnerError):
+    def __init__(self, status_code: int, path: str):
+        super().__init__(f"partner returned {status_code} for {path}")
+        self.status_code = status_code
+
+
+class PartnerResponse:
+    __slots__ = ("status_code", "content", "path")
+
+    def __init__(self, status_code: int, content: bytes, path: str):
+        self.status_code = status_code
+        self.content = content
+        self.path = path
+
+    def raise_for_status(self) -> None:
+        if self.status_code >= 400:
+            raise PartnerStatusError(self.status_code, self.path)
+
+    def json(self):
+        return jsonlib.loads(self.content)
+
+
+def env_proxy(url: str) -> str | None:
+    """The proxy httpx would pick for `url` from HTTP(S)_PROXY, ALL_PROXY and NO_PROXY."""
+    target = httpx.URL(url)
+    for pattern, proxy in sorted(
+        ((URLPattern(key), proxy) for key, proxy in get_environment_proxies().items()), key=lambda item: item[0]
+    ):
+        if pattern.matches(target):
+            return proxy
+    return None
+
 
 class PartnerClient:
-    def __init__(self, client: httpx.AsyncClient):
-        self._client = client
-        self._request_slots = asyncio.Semaphore(16)
+    """JSON POSTs to the partner services straight over aiohttp.
 
-    async def post(self, path: str, *, json: dict) -> httpx.Response:
-        async with self._request_slots:
-            return await self._client.post(path, json=json)
-
-
-class AiohttpTransport(httpx.AsyncBaseTransport):
-    """httpx transport on aiohttp's connection pool and C HTTP parser.
-
-    httpcore's pure-Python pool and h11 parser cost about twice the CPU per partner
-    call; the httpx client API (and its mock transport in tests) stays the same.
+    Going through httpx (even on an aiohttp transport) cost about a third of the
+    app's CPU per request in request building, URL merging and response wrapping.
     """
 
-    def __init__(self, max_connections: int):
-        self._max_connections = max_connections
-        self._session: aiohttp.ClientSession | None = None
+    def __init__(
+        self,
+        session: aiohttp.ClientSession,
+        *,
+        base_url: str = PARTNER_BASE_URL,
+        timeout_s: float = PARTNER_TIMEOUT_S,
+    ):
+        self._session = session
+        self._base_url = base_url.rstrip("/")
+        self._proxy = env_proxy(self._base_url)
+        self._timeout = aiohttp.ClientTimeout(total=None, connect=timeout_s, sock_read=timeout_s)
+        self._request_slots = asyncio.Semaphore(16)
 
-    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        if self._session is None:
-            self._session = aiohttp.ClientSession(
-                connector=aiohttp.TCPConnector(limit=self._max_connections),
-                cookie_jar=aiohttp.DummyCookieJar(),
-                auto_decompress=False,
-            )
-        timeout = request.extensions.get("timeout", {})
-        body = await request.aread()
-        try:
-            async with self._session.request(
-                request.method,
-                str(request.url),
-                headers=request.headers,
-                data=body,
-                allow_redirects=False,
-                timeout=aiohttp.ClientTimeout(
-                    total=None, connect=timeout.get("connect"), sock_read=timeout.get("read")
-                ),
-            ) as resp:
-                content = await resp.read()
-        except asyncio.TimeoutError as exc:
-            raise httpx.ReadTimeout(str(exc) or "partner request timed out", request=request) from exc
-        except aiohttp.ClientError as exc:
-            raise httpx.TransportError(str(exc), request=request) from exc
-        return httpx.Response(resp.status, headers=resp.raw_headers, content=content, request=request)
-
-    async def aclose(self) -> None:
-        if self._session is not None:
-            await self._session.close()
+    async def post(self, path: str, *, json: dict) -> PartnerResponse:
+        body = jsonlib.dumps(json, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
+        async with self._request_slots:
+            try:
+                async with self._session.post(
+                    self._base_url + path,
+                    data=body,
+                    headers=_JSON_HEADERS,
+                    proxy=self._proxy,
+                    timeout=self._timeout,
+                ) as resp:
+                    return PartnerResponse(resp.status, await resp.read(), path)
+            except asyncio.TimeoutError as exc:
+                raise PartnerTimeout(f"partner request to {path} timed out") from exc
+            except aiohttp.ClientError as exc:
+                raise PartnerError(f"partner request to {path} failed: {exc}") from exc
 
 
-def create_client() -> httpx.AsyncClient:
-    limits = httpx.Limits(max_connections=100, max_keepalive_connections=100)
-    # Env proxy routing (HTTP(S)_PROXY, ALL_PROXY, NO_PROXY) is httpx's own: proxied
-    # destinations get an httpx proxy transport, everything else goes direct over aiohttp.
-    mounts = {
-        pattern: None if proxy is None else httpx.AsyncHTTPTransport(proxy=proxy, limits=limits)
-        for pattern, proxy in get_environment_proxies().items()
-    }
-    return httpx.AsyncClient(
-        base_url=PARTNER_BASE_URL,
-        timeout=PARTNER_TIMEOUT_S,
-        follow_redirects=True,
-        transport=AiohttpTransport(max_connections=100),
-        mounts=mounts,
+def create_client() -> aiohttp.ClientSession:
+    return aiohttp.ClientSession(
+        connector=aiohttp.TCPConnector(limit=100),
+        cookie_jar=aiohttp.DummyCookieJar(),
     )
 
 

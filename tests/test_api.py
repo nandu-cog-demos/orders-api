@@ -1,6 +1,6 @@
 """Route tests against a seeded database (python -m scripts.seed_db --scale 0.01).
 
-Partner calls use a mock transport; skipped when Postgres is unreachable.
+Partner calls use a mock session; skipped when Postgres is unreachable.
 """
 
 import asyncio
@@ -13,6 +13,7 @@ from sqlalchemy import text
 
 from app import main
 from app.db import engine
+from partner_mocks import MockPartnerSession
 
 
 @pytest.fixture(scope="module")
@@ -38,9 +39,7 @@ def _partner_response(request):
 
 
 def _mock_partner_client(monkeypatch, handler):
-    monkeypatch.setattr(main.partners, "create_client", lambda: httpx.AsyncClient(
-        base_url="http://partners", transport=httpx.MockTransport(handler),
-    ))
+    monkeypatch.setattr(main.partners, "create_client", lambda: MockPartnerSession(handler))
 
 
 @pytest.fixture
