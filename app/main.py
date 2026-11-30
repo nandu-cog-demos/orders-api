@@ -6,10 +6,11 @@ from decimal import Decimal
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import select
+from sqlalchemy.orm import joinedload, selectinload
 
 from app import catalog, partners
 from app.db import SessionLocal
-from app.models import Customer, Order, Product
+from app.models import Customer, Order, OrderItem, Product
 from app.pricing import Line, PricedLine, price_order
 from app.schemas import (
     LineOut,
@@ -77,7 +78,14 @@ def _totals(priced, tax: Decimal, shipping: Decimal) -> TotalsOut:
 
 def _prepare_order(order_id: int):
     with SessionLocal() as session:
-        order = session.get(Order, order_id)
+        order = session.scalars(
+            select(Order)
+            .where(Order.id == order_id)
+            .options(
+                joinedload(Order.customer),
+                selectinload(Order.items).joinedload(OrderItem.product).joinedload(Product.category),
+            )
+        ).first()
         if order is None:
             raise HTTPException(404, "order not found")
 
@@ -130,6 +138,7 @@ def list_customer_orders(customer_id: int, limit: int = 10):
             .where(Order.customer_id == customer_id)
             .order_by(Order.created_at.desc())
             .limit(min(limit, 50))
+            .options(selectinload(Order.items))
         ).all()
 
         summaries = []
@@ -154,9 +163,17 @@ def _prepare_quote(req: QuoteRequest):
             raise HTTPException(404, "customer not found")
         region = req.shipping_region or customer.region
 
+        by_sku = {
+            p.sku: p
+            for p in session.scalars(
+                select(Product)
+                .where(Product.sku.in_({item.sku for item in req.items}))
+                .options(joinedload(Product.category))
+            )
+        }
         products = []
         for item in req.items:
-            product = session.scalars(select(Product).where(Product.sku == item.sku)).first()
+            product = by_sku.get(item.sku)
             if product is None:
                 raise HTTPException(422, f"unknown sku {item.sku}")
             products.append(product)
