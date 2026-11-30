@@ -126,6 +126,15 @@ def _best_stack(candidates: list[tuple[Decimal, int]], headroom: Decimal) -> tup
     return _round(best_value), best_ids
 
 
+def _stack_promotions(stacked: list[tuple[Decimal, int]], headroom: Decimal) -> tuple[Decimal, list[int]]:
+    candidates = sorted(stacked, reverse=True)[:MAX_STACK_CANDIDATES]
+    total = sum((value for value, _ in candidates), Decimal("0"))
+    if total <= headroom and all(value > 0 for value, _ in candidates):
+        # Every value is positive, so the whole stack beats each smaller subset.
+        return _round(total), [promo_id for _, promo_id in candidates]
+    return _best_stack(candidates, headroom)
+
+
 class _RulesByCategory:
     """The promotions and volume tiers that can apply to each category, in their
     original order, so a line only scans its own category's rules plus the
@@ -193,7 +202,7 @@ def price_line(
         running -= best_exclusive[0]
         applied.append(best_exclusive[1])
 
-    combo_value, combo_ids = _best_stack(stacked, running - floor)
+    combo_value, combo_ids = _stack_promotions(stacked, running - floor)
     running -= combo_value
     applied.extend(combo_ids)
 
