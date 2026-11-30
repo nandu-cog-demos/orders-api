@@ -57,3 +57,36 @@ def test_quote(client):
 def test_unknown_sku_is_422(client):
     resp = client.post("/quotes", json={"customer_id": 1, "items": [{"sku": "NOPE", "quantity": 1}]})
     assert resp.status_code == 422
+
+
+@pytest.fixture
+def query_count():
+    from sqlalchemy import event
+
+    counter = {"n": 0}
+
+    def _count(*_):
+        counter["n"] += 1
+
+    event.listen(engine, "before_cursor_execute", _count)
+    yield counter
+    event.remove(engine, "before_cursor_execute", _count)
+
+
+def test_order_graph_loads_in_constant_queries(client, query_count):
+    # order + customer, items + products + categories, promotions, volume tiers
+    for order_id in (1, 2, 3):
+        query_count["n"] = 0
+        assert client.get(f"/orders/{order_id}").status_code == 200
+        assert query_count["n"] <= 4
+
+
+def test_customer_orders_load_items_in_one_query(client, query_count):
+    assert client.get("/customers/1/orders?limit=10").status_code == 200
+    assert query_count["n"] <= 3
+
+
+def test_quote_looks_up_skus_in_one_query(client, query_count):
+    items = [{"sku": f"SKU-{i:05d}", "quantity": 1} for i in range(1, 6)]
+    assert client.post("/quotes", json={"customer_id": 1, "items": items}).status_code == 200
+    assert query_count["n"] <= 4
