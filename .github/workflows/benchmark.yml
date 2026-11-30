@@ -62,8 +62,10 @@ jobs:
       - name: Profile queries and CPU per request (main vs PR)
         if: github.event_name == 'pull_request'
         continue-on-error: true # never block the k6 run
+        env:
+          BASE_REF: ${{ github.base_ref }}
         run: |
-          git fetch --depth=1 "https://github.com/${{ github.repository }}.git" "${{ github.base_ref }}"
+          git fetch --depth=1 "https://github.com/${{ github.repository }}.git" "$BASE_REF"
           git worktree add ../base FETCH_HEAD
           python bench/db_profile.py run --app-dir ../base --out bench/out/profile-main.json
           python bench/db_profile.py run --out bench/out/profile-pr.json
