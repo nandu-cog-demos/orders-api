@@ -139,3 +139,64 @@ def test_negative_history_limit(client):
     assert client.get("/customers/999999999/orders?limit=-1").status_code == 404
     resp = client.get("/customers/1/orders?limit=-1")
     assert resp.status_code == 200 and resp.json() == []
+
+
+@pytest.mark.parametrize("path", ["/orders/1", "/quotes"])
+def test_admission_waits_before_loading_and_pricing(seeded_db, monkeypatch, path):
+    async def run():
+        partner_started = asyncio.Event()
+        release_partner = asyncio.Event()
+        waiting = asyncio.Event()
+        prepared = []
+        run_in_threadpool = main.run_in_threadpool
+
+        async def track_prepare(fn, *args):
+            prepared.append(fn)
+            return await run_in_threadpool(fn, *args)
+
+        async def slow_inventory(request):
+            if request.url.path == "/inventory/batch":
+                partner_started.set()
+                await release_partner.wait()
+            return _partner_response(request)
+
+        monkeypatch.setattr(main, "run_in_threadpool", track_prepare)
+        _mock_partner_client(monkeypatch, slow_inventory)
+
+        async with main.lifespan(main.app) as state:
+            slots = state["partner_request_slots"]
+            while not slots.locked():
+                await slots.acquire()
+            slots.release()
+            acquire = slots.acquire
+
+            async def track_wait():
+                if slots.locked():
+                    waiting.set()
+                return await acquire()
+
+            monkeypatch.setattr(slots, "acquire", track_wait)
+
+            async def app(scope, receive, send):
+                scope["state"] = state.copy()
+                await main.app(scope, receive, send)
+
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://orders") as client:
+                first = asyncio.create_task(client.get("/orders/1"))
+                await asyncio.wait_for(partner_started.wait(), timeout=2)
+                if path == "/quotes":
+                    req = client.post(path, json={"customer_id": 1, "items": [{"sku": "SKU-00001", "quantity": 2}]})
+                else:
+                    req = client.get(path)
+                second = asyncio.create_task(req)
+                try:
+                    await asyncio.wait_for(waiting.wait(), timeout=2)
+                    assert prepared == [main._prepare_order]
+                finally:
+                    release_partner.set()
+                    responses = await asyncio.wait_for(asyncio.gather(first, second), timeout=2)
+
+        assert [response.status_code for response in responses] == [200, 200]
+        assert prepared == [main._prepare_order, main._prepare_quote if path == "/quotes" else main._prepare_order]
+
+    asyncio.run(run())
