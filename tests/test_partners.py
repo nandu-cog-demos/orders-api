@@ -47,3 +47,33 @@ def test_inventory_batch_rejects_mismatched_sku_sequence(response_skus):
                 await check_inventory_batch(PartnerClient(http), [("A", 1), ("B", 1), ("A", 2)])
 
     asyncio.run(run())
+
+
+def test_aiohttp_transport_round_trips_and_times_out():
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+
+    from app.partners import AiohttpTransport
+
+    async def tax(request):
+        body = await request.json()
+        return web.json_response({"tax": body["amount"]}, status=201)
+
+    async def slow(request):
+        await asyncio.sleep(1)
+        return web.json_response({})
+
+    async def run():
+        app = web.Application()
+        app.router.add_post("/tax/quote", tax)
+        app.router.add_post("/slow", slow)
+        async with TestServer(app) as server:
+            base = str(server.make_url(""))
+            async with httpx.AsyncClient(base_url=base, timeout=0.2, transport=AiohttpTransport(4)) as http:
+                resp = await PartnerClient(http).post("/tax/quote", json={"amount": "1.50"})
+                assert resp.status_code == 201
+                assert resp.json() == {"tax": "1.50"}
+                with pytest.raises(httpx.TimeoutException):
+                    await http.post("/slow", json={})
+
+    asyncio.run(run())
