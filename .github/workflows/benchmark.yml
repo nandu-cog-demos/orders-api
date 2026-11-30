@@ -51,7 +51,7 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - run: pip install -r requirements.txt
+      - run: pip install -r requirements.txt -r requirements-dev.txt # db_profile.py uses TestClient (httpx)
       - name: Start Postgres
         run: |
           docker run -d --name pg -p 5432:5432 -e POSTGRES_USER=orders -e POSTGRES_PASSWORD=orders \
@@ -61,6 +61,7 @@ jobs:
         run: python -m scripts.seed_db --scale 1
       - name: Profile queries and CPU per request (main vs PR)
         if: github.event_name == 'pull_request'
+        continue-on-error: true # never block the k6 run
         run: |
           git fetch --depth=1 "https://github.com/${{ github.repository }}.git" "${{ github.base_ref }}"
           git worktree add ../base FETCH_HEAD
