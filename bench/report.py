@@ -37,9 +37,9 @@ def load_benches(summary_path: Path) -> list[dict]:
 
 
 def latest_baseline(data_js: Path) -> dict[str, float] | None:
-    if not data_js.exists():
+    raw = data_js.read_text() if data_js.exists() else ""
+    if "{" not in raw:
         return None
-    raw = data_js.read_text()
     data = json.loads(raw[raw.index("{"):])
     runs = data.get("entries", {}).get(SUITE, [])
     if not runs:
