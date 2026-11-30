@@ -9,9 +9,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  pull-requests: write
-  deployments: write
+  contents: read
 
 concurrency:
   group: benchmark-${{ github.ref }}
@@ -26,6 +24,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -34,14 +34,19 @@ jobs:
       - name: Start Postgres
         run: |
           docker run -d --name pg -p 5432:5432 -e POSTGRES_USER=orders -e POSTGRES_PASSWORD=orders -e POSTGRES_DB=orders postgres:16
-          for i in $(seq 1 30); do docker exec pg pg_isready -U orders && break; sleep 1; done
+          for i in $(seq 1 30); do docker exec pg pg_isready -h localhost -U orders && break; sleep 1; done
       - run: python -m scripts.seed_db --scale 0.01
       - run: pytest -q
 
   k6:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # push chart history to gh-pages
+      pull-requests: write # before/after comment
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -51,7 +56,7 @@ jobs:
         run: |
           docker run -d --name pg -p 5432:5432 -e POSTGRES_USER=orders -e POSTGRES_PASSWORD=orders \
             -e POSTGRES_DB=orders postgres:16 -c max_connections=250 -c shared_buffers=512MB
-          for i in $(seq 1 30); do docker exec pg pg_isready -U orders && break; sleep 1; done
+          for i in $(seq 1 30); do docker exec pg pg_isready -h localhost -U orders && break; sleep 1; done
       - name: Seed database
         run: python -m scripts.seed_db --scale 1
       - name: Start partner stubs and API
@@ -65,8 +70,8 @@ jobs:
         run: mkdir -p bench/out && k6 run --quiet --summary-export bench/out/k6-summary.json bench/k6/orders.js || true
       - name: Load main's latest result
         run: |
-          git fetch --depth=1 origin gh-pages || exit 0
-          git show origin/gh-pages:dev/bench/data.js > bench/out/data.js || true
+          git fetch --depth=1 "https://github.com/${{ github.repository }}.git" gh-pages || exit 0
+          git show FETCH_HEAD:dev/bench/data.js > bench/out/data.js || true
       - name: Build report
         run: python bench/report.py bench/out/k6-summary.json --baseline bench/out/data.js
       - run: cat bench/out/summary.md >> "$GITHUB_STEP_SUMMARY"
