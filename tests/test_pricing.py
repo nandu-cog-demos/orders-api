@@ -2,7 +2,7 @@ import random
 from datetime import datetime
 from decimal import Decimal
 
-from app.pricing import MAX_STACK_CANDIDATES, Line, PromoRule, TierRule, _best_stack, price_line, price_order
+from app.pricing import MAX_STACK_CANDIDATES, Line, PromoRule, TierRule, _best_stack, _stack_promotions, price_line, price_order
 
 NOW = datetime(2026, 11, 20)
 
@@ -133,3 +133,14 @@ def test_new_rule_tuples_are_not_priced_from_a_stale_index():
     assert price_order([line], "standard", "US", promos, [], now=NOW).net_total == Decimal("90.00")
     promos[0] = promo(3, pct="30", category_id=1)
     assert price_order([line], "standard", "US", promos, [], now=NOW).lines[0].applied_promotions == [3]
+
+
+def test_stacking_shortcut_matches_full_search():
+    rng = random.Random(11)
+    for _ in range(2000):
+        stacked = [
+            (Decimal(rng.choice([0, 1, 5, 50, 125, 999])).scaleb(-2), promo_id)
+            for promo_id in range(1, rng.randint(0, 11) + 1)
+        ]
+        headroom = Decimal(rng.randint(-200, 4000)).scaleb(-2)
+        assert _stack_promotions(stacked, headroom) == _best_stack(stacked, headroom)
