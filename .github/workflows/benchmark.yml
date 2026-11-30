@@ -35,7 +35,7 @@ jobs:
         run: |
           docker run -d --name pg -p 5432:5432 -e POSTGRES_USER=orders -e POSTGRES_PASSWORD=orders -e POSTGRES_DB=orders postgres:16
           for i in $(seq 1 30); do docker exec pg pg_isready -U orders && break; sleep 1; done
-      - run: python scripts/seed_db.py --scale 0.01
+      - run: python -m scripts.seed_db --scale 0.01
       - run: pytest -q
 
   k6:
@@ -53,7 +53,7 @@ jobs:
             -e POSTGRES_DB=orders postgres:16 -c max_connections=250 -c shared_buffers=512MB
           for i in $(seq 1 30); do docker exec pg pg_isready -U orders && break; sleep 1; done
       - name: Seed database
-        run: python scripts/seed_db.py --scale 1
+        run: python -m scripts.seed_db --scale 1
       - name: Start partner stubs and API
         run: |
           nohup uvicorn stubs.partners:app --port 9000 --workers 2 --log-level warning --no-access-log > stubs.log 2>&1 &
@@ -93,7 +93,7 @@ jobs:
           summary-always: true
       - name: Service logs
         if: always()
-        run: tail -n 50 app.log stubs.log
+        run: tail -n 50 app.log stubs.log || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:

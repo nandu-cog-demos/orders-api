@@ -21,7 +21,7 @@ docker run -d --name pg -p 5432:5432 -e POSTGRES_USER=orders -e POSTGRES_PASSWOR
   -e POSTGRES_DB=orders postgres:16 -c max_connections=250
 python -m venv .venv && . .venv/bin/activate
 pip install -r requirements.txt -r requirements-dev.txt
-python scripts/seed_db.py                 # 20k customers, 4k products, 200k orders, ~800k items
+python -m scripts.seed_db                 # 20k customers, 4k products, 200k orders, ~800k items
 uvicorn stubs.partners:app --port 9000 --workers 2 &
 uvicorn app.main:app --port 8000 --workers 4 &
 k6 run bench/k6/orders.js                 # RATE=500 DURATION=60s by default

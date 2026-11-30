@@ -1,4 +1,4 @@
-"""Route tests against a seeded database (python scripts/seed_db.py --scale 0.01).
+"""Route tests against a seeded database (python -m scripts.seed_db --scale 0.01).
 
 Partner calls are replaced with fixed responses; skipped when Postgres is unreachable.
 """
