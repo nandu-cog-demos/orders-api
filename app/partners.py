@@ -1,7 +1,11 @@
 """Clients for partner services: inventory, tax and shipping."""
 
 import asyncio
+import os
+import ssl
 from decimal import Decimal
+from ipaddress import ip_address, ip_network
+from urllib.request import getproxies, proxy_bypass
 
 import aiohttp
 import httpx
@@ -27,14 +31,15 @@ class AiohttpTransport(httpx.AsyncBaseTransport):
     call; the httpx client API (and its mock transport in tests) stays the same.
     """
 
-    def __init__(self, max_connections: int):
+    def __init__(self, max_connections: int, ssl: ssl.SSLContext | bool = True):
         self._max_connections = max_connections
+        self._ssl = ssl
         self._session: aiohttp.ClientSession | None = None
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         if self._session is None:
             self._session = aiohttp.ClientSession(
-                connector=aiohttp.TCPConnector(limit=self._max_connections),
+                connector=aiohttp.TCPConnector(limit=self._max_connections, ssl=self._ssl),
                 cookie_jar=aiohttp.DummyCookieJar(),
                 auto_decompress=False,
             )
@@ -63,19 +68,82 @@ class AiohttpTransport(httpx.AsyncBaseTransport):
             await self._session.close()
 
 
+def _cidr_exclusions(no_proxy: str):
+    for entry in no_proxy.split(","):
+        if "/" in entry:
+            try:
+                yield ip_network(entry.strip(), strict=False)
+            except ValueError:
+                continue
+
+
+class _CIDRProxyTransport(httpx.AsyncBaseTransport):
+    def __init__(self, proxies, networks, *, direct, verify, limits):
+        self._direct = direct
+        by_url = {
+            proxy: httpx.AsyncHTTPTransport(
+                verify=verify, limits=limits, proxy=proxy if "://" in proxy else f"http://{proxy}",
+            )
+            for proxy in set(proxies.values())
+        }
+        self._by_scheme = {scheme: by_url[proxy] for scheme, proxy in proxies.items()}
+        self._transports = (self._direct, *by_url.values())
+        self._networks = networks
+
+    def _bypass(self, url: httpx.URL) -> bool:
+        try:
+            ip = ip_address(url.host)
+        except ValueError:
+            pass
+        else:
+            if any(ip in network for network in self._networks):
+                return True
+        return proxy_bypass(url.host) or proxy_bypass(url.netloc.decode("ascii"))
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        transport = self._by_scheme.get(request.url.scheme)
+        if transport is None or self._bypass(request.url):
+            transport = self._direct
+        return await transport.handle_async_request(request)
+
+    async def aclose(self):
+        for transport in self._transports:
+            await transport.aclose()
+
+
+def _partner_tls_context() -> ssl.SSLContext | bool:
+    bundle = os.getenv("REQUESTS_CA_BUNDLE") or os.getenv("CURL_CA_BUNDLE")
+    if not bundle:
+        return True
+    if os.path.isdir(bundle):
+        return ssl.create_default_context(capath=bundle)
+    return ssl.create_default_context(cafile=bundle)
+
+
 def create_client() -> httpx.AsyncClient:
+    verify = _partner_tls_context()
     limits = httpx.Limits(max_connections=100, max_keepalive_connections=100)
-    # Env proxy routing (HTTP(S)_PROXY, ALL_PROXY, NO_PROXY) is httpx's own: proxied
-    # destinations get an httpx proxy transport, everything else goes direct over aiohttp.
-    mounts = {
-        pattern: None if proxy is None else httpx.AsyncHTTPTransport(proxy=proxy, limits=limits)
-        for pattern, proxy in get_environment_proxies().items()
-    }
+    direct = AiohttpTransport(max_connections=100, ssl=verify)
+    proxies = getproxies()
+    no_proxy = os.getenv("no_proxy") or os.getenv("NO_PROXY") or proxies.get("no", "")
+    networks = tuple(_cidr_exclusions(no_proxy)) if "*" not in (entry.strip() for entry in no_proxy.split(",")) else ()
+    routes = {scheme: proxy for scheme in ("http", "https") if (proxy := proxies.get(scheme) or proxies.get("all"))}
+    if routes and networks:
+        transport = _CIDRProxyTransport(routes, networks, direct=direct, verify=verify, limits=limits)
+        mounts = {}
+    else:
+        # Env proxy routing (HTTP(S)_PROXY, ALL_PROXY, NO_PROXY) is httpx's own: proxied
+        # destinations get an httpx proxy transport, everything else goes direct over aiohttp.
+        transport = direct
+        mounts = {
+            pattern: None if proxy is None else httpx.AsyncHTTPTransport(proxy=proxy, verify=verify, limits=limits)
+            for pattern, proxy in get_environment_proxies().items()
+        }
     return httpx.AsyncClient(
         base_url=PARTNER_BASE_URL,
         timeout=PARTNER_TIMEOUT_S,
         follow_redirects=True,
-        transport=AiohttpTransport(max_connections=100),
+        transport=transport,
         mounts=mounts,
     )
 
