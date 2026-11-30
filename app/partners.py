@@ -37,12 +37,13 @@ class AiohttpTransport(httpx.AsyncBaseTransport):
                 auto_decompress=False,
             )
         timeout = request.extensions.get("timeout", {})
+        body = await request.aread()
         try:
             async with self._session.request(
                 request.method,
                 str(request.url),
                 headers=request.headers,
-                data=request.content,
+                data=body,
                 allow_redirects=False,
                 timeout=aiohttp.ClientTimeout(
                     total=None, sock_connect=timeout.get("connect"), sock_read=timeout.get("read")
