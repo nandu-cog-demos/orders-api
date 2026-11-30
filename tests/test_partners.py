@@ -1,4 +1,5 @@
 import asyncio
+import ssl
 
 import httpcore
 import httpx
@@ -122,3 +123,49 @@ def test_partner_client_uses_env_proxies_like_httpx(monkeypatch, env, url, proxy
     assert partners.env_proxy(url) == proxy
     selected = httpx.AsyncClient(base_url=url)._transport_for_url(httpx.URL(url))
     assert (proxy is not None) == isinstance(selected._pool, httpcore.AsyncHTTPProxy)
+
+
+def test_cidr_proxy_exclusions_apply_per_destination(monkeypatch):
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "https_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("http_proxy", "proxy.example:8080")
+    monkeypatch.setenv("all_proxy", "http://fallback.example:8080")
+    monkeypatch.setenv("no_proxy", "10.0.0.0/8, partner.example, ::1")
+    monkeypatch.setenv("NO_PROXY", "192.0.2.0/24")
+    assert partners.env_proxy("http://10.1.2.3") is None
+    assert partners.env_proxy("http://192.0.2.4/final") == "http://proxy.example:8080"
+    assert partners.env_proxy("http://partner.example/") is None
+    assert partners.env_proxy("http://[::1]/") is None
+    assert partners.env_proxy("https://203.0.113.1/") == "http://fallback.example:8080"
+
+
+@pytest.mark.parametrize(("requests_bundle", "curl_bundle", "expected"), [
+    ("requests.pem", "curl.pem", "requests.pem"),
+    ("", "curl.pem", "curl.pem"),
+    (None, None, None),
+])
+def test_partner_ca_bundle_precedence(monkeypatch, requests_bundle, curl_bundle, expected):
+    for name, value in (("REQUESTS_CA_BUNDLE", requests_bundle), ("CURL_CA_BUNDLE", curl_bundle)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    loaded = []
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+
+    def create_context(*, cafile):
+        loaded.append(cafile)
+        return context
+
+    monkeypatch.setattr(ssl, "create_default_context", create_context)
+
+    async def run():
+        async with partners.create_client() as session:
+            return session.connector._ssl
+
+    configured = asyncio.run(run())
+    if expected is None:
+        # aiohttp's default context already honors SSL_CERT_FILE.
+        assert loaded == [] and configured is True
+    else:
+        assert loaded == [expected] and configured is context

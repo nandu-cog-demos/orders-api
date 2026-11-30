@@ -2,7 +2,11 @@
 
 import asyncio
 import json as jsonlib
+import os
+import ssl
 from decimal import Decimal
+from ipaddress import ip_address, ip_network
+from urllib.request import getproxies, proxy_bypass
 
 import aiohttp
 import httpx
@@ -43,15 +47,57 @@ class PartnerResponse:
         return jsonlib.loads(self.content)
 
 
+def _cidr_exclusions(no_proxy: str):
+    for entry in no_proxy.split(","):
+        if "/" in entry:
+            try:
+                yield ip_network(entry.strip(), strict=False)
+            except ValueError:
+                continue
+
+
+def _bypassed(url: httpx.URL, networks) -> bool:
+    try:
+        ip = ip_address(url.host)
+    except ValueError:
+        pass
+    else:
+        if any(ip in network for network in networks):
+            return True
+    return proxy_bypass(url.host) or proxy_bypass(url.netloc.decode("ascii"))
+
+
 def env_proxy(url: str) -> str | None:
-    """The proxy httpx would pick for `url` from HTTP(S)_PROXY, ALL_PROXY and NO_PROXY."""
+    """The proxy for `url` from HTTP(S)_PROXY, ALL_PROXY and NO_PROXY.
+
+    With CIDR entries in NO_PROXY, routing follows urllib (as requests did) so subnet
+    exclusions apply; otherwise it is httpx's own `URLPattern` priority.
+    """
     target = httpx.URL(url)
+    proxies = getproxies()
+    no_proxy = os.getenv("no_proxy") or os.getenv("NO_PROXY") or proxies.get("no", "")
+    if "*" not in (entry.strip() for entry in no_proxy.split(",")):
+        networks = tuple(_cidr_exclusions(no_proxy))
+        if networks:
+            proxy = proxies.get(target.scheme) or proxies.get("all")
+            if proxy is None or _bypassed(target, networks):
+                return None
+            return proxy if "://" in proxy else f"http://{proxy}"
     for pattern, proxy in sorted(
         ((URLPattern(key), proxy) for key, proxy in get_environment_proxies().items()), key=lambda item: item[0]
     ):
         if pattern.matches(target):
             return proxy
     return None
+
+
+def _partner_tls_context() -> ssl.SSLContext | bool:
+    bundle = os.getenv("REQUESTS_CA_BUNDLE") or os.getenv("CURL_CA_BUNDLE")
+    if not bundle:
+        return True
+    if os.path.isdir(bundle):
+        return ssl.create_default_context(capath=bundle)
+    return ssl.create_default_context(cafile=bundle)
 
 
 class PartnerClient:
@@ -94,7 +140,7 @@ class PartnerClient:
 
 def create_client() -> aiohttp.ClientSession:
     return aiohttp.ClientSession(
-        connector=aiohttp.TCPConnector(limit=100),
+        connector=aiohttp.TCPConnector(limit=100, ssl=_partner_tls_context()),
         cookie_jar=aiohttp.DummyCookieJar(),
     )
 
