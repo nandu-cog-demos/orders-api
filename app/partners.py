@@ -3,6 +3,7 @@
 import asyncio
 from decimal import Decimal
 
+import aiohttp
 import httpx
 
 from app.config import PARTNER_BASE_URL, PARTNER_TIMEOUT_S
@@ -18,12 +19,53 @@ class PartnerClient:
             return await self._client.post(path, json=json)
 
 
+class AiohttpTransport(httpx.AsyncBaseTransport):
+    """httpx transport on aiohttp's connection pool and C HTTP parser.
+
+    httpcore's pure-Python pool and h11 parser cost about twice the CPU per partner
+    call; the httpx client API (and its mock transport in tests) stays the same.
+    """
+
+    def __init__(self, max_connections: int):
+        self._max_connections = max_connections
+        self._session: aiohttp.ClientSession | None = None
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        if self._session is None:
+            self._session = aiohttp.ClientSession(
+                connector=aiohttp.TCPConnector(limit=self._max_connections),
+                auto_decompress=False,
+            )
+        timeout = request.extensions.get("timeout", {})
+        try:
+            async with self._session.request(
+                request.method,
+                str(request.url),
+                headers=request.headers,
+                data=request.content,
+                allow_redirects=False,
+                timeout=aiohttp.ClientTimeout(
+                    total=None, sock_connect=timeout.get("connect"), sock_read=timeout.get("read")
+                ),
+            ) as resp:
+                content = await resp.read()
+        except asyncio.TimeoutError as exc:
+            raise httpx.ReadTimeout(str(exc) or "partner request timed out", request=request) from exc
+        except aiohttp.ClientError as exc:
+            raise httpx.TransportError(str(exc), request=request) from exc
+        return httpx.Response(resp.status, headers=resp.raw_headers, content=content, request=request)
+
+    async def aclose(self) -> None:
+        if self._session is not None:
+            await self._session.close()
+
+
 def create_client() -> httpx.AsyncClient:
     return httpx.AsyncClient(
         base_url=PARTNER_BASE_URL,
         timeout=PARTNER_TIMEOUT_S,
         follow_redirects=True,
-        limits=httpx.Limits(max_connections=100, max_keepalive_connections=100),
+        transport=AiohttpTransport(max_connections=100),
     )
 
 
