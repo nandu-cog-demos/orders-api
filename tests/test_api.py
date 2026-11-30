@@ -191,3 +191,9 @@ def test_order_and_quote_share_cached_pricing_rules(client, monkeypatch):
     assert warm_order.json() == cold_order.json()
     assert warm_quote.json() == cold_quote.json()
     assert len(loads) == 2
+
+
+def test_negative_history_limit(client):
+    assert client.get("/customers/999999999/orders?limit=-1").status_code == 404
+    resp = client.get("/customers/1/orders?limit=-1")
+    assert resp.status_code == 200 and resp.json() == []
