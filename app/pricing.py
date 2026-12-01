@@ -4,6 +4,8 @@ Pure functions over plain dataclasses so callers (API, batch jobs) share one
 implementation. `price_order` is called on every order read and every quote.
 """
 
+import math
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import ROUND_HALF_EVEN, Decimal
@@ -81,7 +83,7 @@ def _round(value: Decimal) -> Decimal:
     return value.quantize(CENT, rounding=ROUND_HALF_EVEN)
 
 
-def _volume_pct(line: Line, tiers: list[TierRule]) -> Decimal:
+def _volume_pct(line: Line, tiers: Sequence[TierRule]) -> Decimal:
     best = Decimal("0")
     for tier in tiers:
         if tier.category_id == line.category_id and line.quantity >= tier.min_quantity:
@@ -110,26 +112,78 @@ def _promo_value(promo: PromoRule, unit: Decimal, quantity: int) -> Decimal:
 
 def _best_stack(candidates: list[tuple[Decimal, int]], headroom: Decimal) -> tuple[Decimal, list[int]]:
     """Pick the subset of stackable promotions that saves the customer the most
-    without pushing the line below the margin floor."""
+    without pushing the line below the margin floor.
+
+    Candidate values are whole cents (see `_promo_value`), so subsets are summed as
+    integer cents, each from a smaller subset's sum, in the same mask order as a
+    plain enumeration: same winner, same tie-break (fewest promotions, then first found).
+    """
     candidates = sorted(candidates, reverse=True)[:MAX_STACK_CANDIDATES]
-    best_value, best_ids = Decimal("0"), []
-    for mask in range(1, 1 << len(candidates)):
-        value = Decimal("0")
-        ids = []
-        for bit, (promo_value, promo_id) in enumerate(candidates):
-            if mask >> bit & 1:
-                value += promo_value
-                ids.append(promo_id)
-        if value <= headroom and (value > best_value or (value == best_value and len(ids) < len(best_ids))):
-            best_value, best_ids = value, ids
-    return _round(best_value), best_ids
+    cents = [int(value.scaleb(2)) for value, _ in candidates]
+    limit = math.floor(headroom.scaleb(2))
+    sums = [0] * (1 << len(cents))
+    best_value, best_mask, best_count = 0, 0, 0
+    for mask in range(1, len(sums)):
+        low = mask & -mask
+        value = sums[mask ^ low] + cents[low.bit_length() - 1]
+        sums[mask] = value
+        if value <= limit and (value > best_value or (value == best_value and mask.bit_count() < best_count)):
+            best_value, best_mask, best_count = value, mask, mask.bit_count()
+    best_ids = [promo_id for bit, (_, promo_id) in enumerate(candidates) if best_mask >> bit & 1]
+    return _round(Decimal(best_value).scaleb(-2)), best_ids
+
+
+def _stack_promotions(stacked: list[tuple[Decimal, int]], headroom: Decimal) -> tuple[Decimal, list[int]]:
+    candidates = sorted(stacked, reverse=True)[:MAX_STACK_CANDIDATES]
+    total = sum((value for value, _ in candidates), Decimal("0"))
+    if total <= headroom and all(value > 0 for value, _ in candidates):
+        # Every value is positive, so the whole stack beats each smaller subset.
+        return _round(total), [promo_id for _, promo_id in candidates]
+    return _best_stack(candidates, headroom)
+
+
+class _RulesByCategory:
+    """The promotions and volume tiers that can apply to each category, in their
+    original order, so a line only scans its own category's rules plus the
+    category-wide promotions."""
+
+    def __init__(self, promotions: Sequence[PromoRule], tiers: Sequence[TierRule]):
+        self._promotions = promotions
+        self._tiers = tiers
+        self._by_category: dict[int, tuple[tuple[PromoRule, ...], tuple[TierRule, ...]]] = {}
+
+    def get(self, category_id: int) -> tuple[tuple[PromoRule, ...], tuple[TierRule, ...]]:
+        rules = self._by_category.get(category_id)
+        if rules is None:
+            rules = (
+                tuple(p for p in self._promotions if p.category_id is None or p.category_id == category_id),
+                tuple(t for t in self._tiers if t.category_id == category_id),
+            )
+            self._by_category[category_id] = rules
+        return rules
+
+
+# Rules from the catalog cache are the same tuples until it refreshes, so their
+# index is kept across orders. Lists can change in place and get a fresh index.
+_shared_index: tuple[tuple[PromoRule, ...], tuple[TierRule, ...], _RulesByCategory] | None = None
+
+
+def _rules_by_category(promotions: Sequence[PromoRule], tiers: Sequence[TierRule]) -> _RulesByCategory:
+    global _shared_index
+    shared = _shared_index
+    if shared is not None and shared[0] is promotions and shared[1] is tiers:
+        return shared[2]
+    index = _RulesByCategory(promotions, tiers)
+    if isinstance(promotions, tuple) and isinstance(tiers, tuple):
+        _shared_index = (promotions, tiers, index)
+    return index
 
 
 def price_line(
     line: Line,
     tier: str,
-    promotions: list[PromoRule],
-    tiers: list[TierRule],
+    promotions: Sequence[PromoRule],
+    tiers: Sequence[TierRule],
     codes: set[str],
     now: datetime,
 ) -> PricedLine:
@@ -155,7 +209,7 @@ def price_line(
         running -= best_exclusive[0]
         applied.append(best_exclusive[1])
 
-    combo_value, combo_ids = _best_stack(stacked, running - floor)
+    combo_value, combo_ids = _stack_promotions(stacked, running - floor)
     running -= combo_value
     applied.extend(combo_ids)
 
@@ -174,14 +228,15 @@ def price_order(
     lines: list[Line],
     tier: str,
     region: str,
-    promotions: list[PromoRule],
-    tiers: list[TierRule],
+    promotions: Sequence[PromoRule],
+    tiers: Sequence[TierRule],
     codes: list[str] | None = None,
     now: datetime | None = None,
 ) -> PricedOrder:
     now = now or datetime.utcnow()
     code_set = {c.upper() for c in (codes or [])}
-    priced = [price_line(line, tier, promotions, tiers, code_set, now) for line in lines]
+    rules = _rules_by_category(promotions, tiers)
+    priced = [price_line(line, tier, *rules.get(line.category_id), code_set, now) for line in lines]
 
     fx = REGION_FX.get(region, Decimal("1"))
     subtotal = _round(sum((p.list_total for p in priced), Decimal("0")) * fx)
