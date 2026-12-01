@@ -67,7 +67,10 @@ jobs:
         run: |
           git fetch --depth=1 "https://github.com/${{ github.repository }}.git" "$BASE_REF"
           git worktree add ../base FETCH_HEAD
-          python bench/db_profile.py run --app-dir ../base --out bench/out/profile-main.json
+          # main's app may need dependencies this branch dropped, so profile it in its own venv.
+          python -m venv ../base-venv
+          ../base-venv/bin/pip install -q -r ../base/requirements.txt -r requirements-dev.txt
+          ../base-venv/bin/python bench/db_profile.py run --app-dir ../base --out bench/out/profile-main.json
           python bench/db_profile.py run --out bench/out/profile-pr.json
       - name: Start partner stubs and API
         run: |
