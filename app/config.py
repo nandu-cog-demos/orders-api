@@ -10,6 +10,7 @@ def _pricing_rules_ttl_s() -> float:
         return default
     return ttl if isfinite(ttl) and ttl >= 0 else default
 
+
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql+psycopg://orders:orders@localhost:5432/orders")
 PARTNER_BASE_URL = os.getenv("PARTNER_BASE_URL", "http://localhost:9000")
 PARTNER_TIMEOUT_S = float(os.getenv("PARTNER_TIMEOUT_S", "2.0"))
