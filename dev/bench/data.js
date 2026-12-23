@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797960315441,
+  "lastUpdate": 1798045352538,
   "repoUrl": "https://github.com/nandu-cog-demos/orders-api",
   "entries": {
     "Orders API k6 (500 rps)": [
@@ -1727,6 +1727,68 @@ window.BENCHMARK_DATA = {
           {
             "name": "dropped iterations",
             "value": 20658,
+            "unit": "count"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Shrinandan N",
+            "username": "Shrinandan-N",
+            "email": "19442106+Shrinandan-N@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "60e94802634c91fa59ab35a8c21bacc203e22519",
+          "message": "Merge pull request #1 from nandu-cog-demos/devin/task-14-orders-api-baseline\n\nOrders API service, seed data and k6 benchmark pipeline",
+          "timestamp": "2026-11-30T03:00:24Z",
+          "url": "https://github.com/nandu-cog-demos/orders-api/commit/60e94802634c91fa59ab35a8c21bacc203e22519"
+        },
+        "date": 1798045351811,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "p95 all endpoints",
+            "value": 10005.96,
+            "unit": "ms"
+          },
+          {
+            "name": "p95 GET /orders/{id}",
+            "value": 10006.11,
+            "unit": "ms"
+          },
+          {
+            "name": "p95 GET /customers/{id}/orders",
+            "value": 10005.4,
+            "unit": "ms"
+          },
+          {
+            "name": "p95 POST /quotes",
+            "value": 10005.95,
+            "unit": "ms"
+          },
+          {
+            "name": "p50 all endpoints",
+            "value": 10000.6,
+            "unit": "ms"
+          },
+          {
+            "name": "p99 all endpoints",
+            "value": 10010.29,
+            "unit": "ms"
+          },
+          {
+            "name": "error rate",
+            "value": 89,
+            "unit": "%"
+          },
+          {
+            "name": "dropped iterations",
+            "value": 20304,
             "unit": "count"
           }
         ]
